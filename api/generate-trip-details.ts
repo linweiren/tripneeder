@@ -3,6 +3,7 @@
 import https from 'node:https'
 import { createClient } from '@supabase/supabase-js'
 import { handleApiOptions, requireAuthenticatedUser } from './_lib/authenticated-user.js'
+import { buildOpenAiErrorMessage } from './_lib/openai-errors.js'
 import {
   buildTripDetailsPrompt,
   parseTripPlanDetailsResponse,
@@ -993,34 +994,6 @@ function isValidDetailStop(value: unknown): value is Stop {
     ((value.lat === undefined) === (value.lng === undefined))
 }
 
-async function buildOpenAiErrorMessage(response: Response) {
-  const detail = await readOpenAiErrorDetail(response)
-
-  if (response.status === 401) {
-    return 'OpenAI API key 無法通過驗證，請確認 Vercel 的 OPENAI_API_KEY。'
-  }
-
-  if (response.status === 429) {
-    return detail
-      ? `OpenAI 額度或請求量暫時受限：${detail}`
-      : 'OpenAI 額度或請求量暫時受限，請確認帳戶額度或稍後再試。'
-  }
-
-  return detail
-    ? `OpenAI API 呼叫失敗：${detail}`
-    : 'OpenAI API 呼叫失敗，請稍後再試。'
-}
-
-async function readOpenAiErrorDetail(response: Response) {
-  try {
-    const data = (await response.json()) as OpenAiErrorResponse
-
-    return data.error?.message ?? ''
-  } catch {
-    return ''
-  }
-}
-
 function extractOutputText(response: OpenAiResponse) {
   if (typeof response.output_text === 'string') {
     return response.output_text
@@ -1040,10 +1013,4 @@ type OpenAiResponse = {
       text?: string
     }>
   }>
-}
-
-type OpenAiErrorResponse = {
-  error?: {
-    message?: string
-  }
 }

@@ -73,7 +73,7 @@ test('three styles diversify comparable choices and safely reuse when exhausted'
   assert.deepEqual(selections, ['used', 'unused', 'used'])
 })
 
-test('legal minimum coverage does not expand toward target even through expansion entry', async t => {
+test('reaching legal coverage does not add a stop just to meet a count target', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: FIXED_NOW })
   const f = fixture('legal-gap')
   const calls = mockMatrix(t, f)

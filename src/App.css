@@ -782,6 +782,13 @@
   font-weight: 700;
 }
 
+.form-section .field-hint {
+  margin: -10px 0 0;
+  color: #746b5f;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .chip-grid,
 .budget-grid {
   display: flex;

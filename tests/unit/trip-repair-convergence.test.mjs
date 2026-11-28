@@ -100,7 +100,7 @@ test('overflow and missing or stale route data never trigger supplemental refill
   assert.deepEqual(await expand({ ...p, transportSegments: p.transportSegments.map((s) => ({ ...s, label: '(估算)' })) }, input(), candidates), p.stops)
 })
 
-test('reaching coverage overrides the former minimum stop-count expansion', async () => {
+test('soft stop-count guidance never overflows an itinerary when remaining capacity is too small', async () => {
   const p = plan([stop('main_activity', 140), stop('food', 100)], [40])
   assert.deepEqual(await expand(p, input(), pool(p.stops, [candidate(stop('main_activity', 75))])), p.stops)
 })

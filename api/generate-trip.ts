@@ -3,6 +3,7 @@ import { recordAiDurations, traceDurationPlan, traceDurationStops, recordCoverag
 
 import https from 'node:https'
 import { requireAuthenticatedUser, handleApiOptions } from './_lib/authenticated-user.js'
+import { buildOpenAiErrorMessage } from './_lib/openai-errors.js'
 import { claimGeneration, createGenerationStore, generationInput, isGenerationId, readGeneration } from './_lib/trip-generations.js'
 import { appendFileSync } from 'node:fs'
 import { buildTripPrompt, buildRetryTripSkeletonPrompt, parseTripPlanSkeletonResponse } from '../src/services/ai/tripPlanPrompt.js'
@@ -167,6 +168,25 @@ type PointsSupabaseClient = {
   }
 }
 
+type RegionPlaceIdCacheClient = {
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: unknown) => {
+        order: (column: string, options: { ascending: boolean }) => {
+          limit: (count: number) => Promise<{
+            data: Array<{ place_id: unknown }> | null
+            error: { message: string } | null
+          }>
+        }
+      }
+    }
+    upsert: (
+      rows: Array<{ region_key: string; place_id: string; last_seen_at: string }>,
+      options: { onConflict: string },
+    ) => Promise<{ error: { message: string } | null }>
+  }
+}
+
 const SYSTEM_DEFAULT_PERSONA = {
   companion: '情侶 / 約會',
   budget: '一般',
@@ -267,7 +287,7 @@ async function generateTrip(req: VercelRequest, res: VercelResponse) {
       return
     }
     controller.signal.throwIfAborted()
-    await runTripGeneration({ ...req, signal: controller.signal }, res, { input }, supabase, auth.userId, apiKey, async response => {
+    await runTripGeneration({ ...req, signal: controller.signal }, res, { ...body, input }, supabase, auth.userId, apiKey, async response => {
       // Serialize the final Validation/Repair/text version before starting the transaction.
       const snapshot = JSON.parse(JSON.stringify(response)) as GenerateTripPlansResponse
       controller.signal.throwIfAborted()
@@ -330,6 +350,7 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
   // 獲取並合併人設
   const persona = await getMergedPersona(supabase, userId, request.input)
   const preferenceProfile = await loadServerPreferenceProfile(supabase, userId)
+  const regionPlaceIdCache = createRegionPlaceIdCache()
   recordEvidenceProfile(persona.stamina, preferenceProfile.sampleCount, (preferenceProfile.foodSubtypeScores.cafe ?? 0) > 0)
 
   // 9D-7: 智慧前置搜尋 (Search-Inject)
@@ -354,7 +375,16 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
   const nearbyPlaceCandidates = await getNearbyPlaceCandidates({
     ...request,
     persona,
-  }, candidateDebugSession ?? undefined, { preferenceProfile })
+  }, candidateDebugSession ?? undefined, {
+    preferenceProfile,
+    recentPlaceIds: new Set(request.recentPlaceIds ?? []),
+    diversitySeed: request.generationId,
+    regionPlaceIdCache,
+  })
+  if (request.input.featuredPlaceName && !nearbyPlaceCandidates.featuredPlaceId) {
+    res.status(422).json({ error: `找不到「${request.input.featuredPlaceName}」的可用地點資料，或目前營業資訊不符合行程時段；請確認名稱、地點或時間後再試。` })
+    return
+  }
   candidateDebugSession?.recordCandidateSets(nearbyPlaceCandidates)
   candidateDebugSession?.recordAiInput(getPromptCandidateSelection(nearbyPlaceCandidates))
   const nearbyPlaces = [formatNearbyRecommendations(nearbyPlaceCandidates),
@@ -772,10 +802,14 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
       const crossPlanUsedPlaceIds = new Set<string>()
       const sortedFinalPlans = (finalResponse.plans || []).sort(comparePlansByDisplayPriority)
       for (const plan of sortedFinalPlans) {
+        const planCandidatePool = excludePreviouslyUsedPlanCandidates(
+          nearbyPlaceCandidates,
+          crossPlanUsedPlaceIds,
+        )
         const result = await repairAndValidatePlanForDelivery(
           plan,
           request.input,
-          nearbyPlaceCandidates,
+          planCandidatePool,
           new Set(),
           'final-repair',
           crossPlanUsedPlaceIds,
@@ -783,13 +817,24 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
           persona.stamina,
         )
 
+        const repeatedAcrossPlans = result.plan
+          ? getPlanPlaceIds(result.plan).filter(placeId =>
+              placeId !== planCandidatePool.featuredPlaceId && crossPlanUsedPlaceIds.has(placeId))
+          : []
+        if (result.plan && repeatedAcrossPlans.length) {
+          result.issues.push(`與先前方案重複使用 ${repeatedAcrossPlans.length} 個地點，且沒有可用替代候選。`)
+          result.plan = null
+        }
+
         finalRepairResults.push({
           sourcePlan: plan,
           ...result,
         })
         recordEvidencePlanDecision(plan, result.plan ? 'delivery_accepted_provisional' : 'delivery_rejected', result.issues)
         if (result.plan) {
-          getPlanPlaceIds(result.plan).forEach((placeId) => crossPlanUsedPlaceIds.add(placeId))
+          getPlanPlaceIds(result.plan)
+            .filter(placeId => placeId !== planCandidatePool.featuredPlaceId)
+            .forEach((placeId) => crossPlanUsedPlaceIds.add(placeId))
         }
       }
 
@@ -877,16 +922,24 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
                   continue
                 }
 
+                const refillUsedPlaceIds = new Set(finalResponse.plans.flatMap(getPlanPlaceIds)
+                  .filter(placeId => placeId !== nearbyPlaceCandidates.featuredPlaceId))
+                const refillCandidates = excludePreviouslyUsedPlanCandidates(nearbyPlaceCandidates, refillUsedPlaceIds)
                 const repairResult = await repairAndValidatePlanForDelivery(
                   validatedPlan,
                   request.input,
-                  nearbyPlaceCandidates,
+                  refillCandidates,
                   new Set(),
                   'refill-final-repair',
-                  new Set(finalResponse.plans.flatMap(getPlanPlaceIds)),
+                  refillUsedPlaceIds,
                   candidateDebugSession ?? undefined,
                   persona.stamina,
                 )
+                if (repairResult.plan && getPlanPlaceIds(repairResult.plan).some(placeId =>
+                  placeId !== refillCandidates.featuredPlaceId && refillUsedPlaceIds.has(placeId))) {
+                  repairResult.issues.push('與其他方案重複使用地點，且沒有可用替代候選。')
+                  repairResult.plan = null
+                }
                 candidateDebugSession?.recordRepair(
                   validatedPlan,
                   repairResult.plan,
@@ -947,16 +1000,24 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
 
           for (const localPlan of localPlans) {
             bindLocalEvidencePlan(localPlan)
+            const localUsedPlaceIds = new Set(finalResponse.plans.flatMap(getPlanPlaceIds)
+              .filter(placeId => placeId !== nearbyPlaceCandidates.featuredPlaceId))
+            const localCandidates = excludePreviouslyUsedPlanCandidates(nearbyPlaceCandidates, localUsedPlaceIds)
             const repairResult = await repairAndValidatePlanForDelivery(
               localPlan,
               request.input,
-              nearbyPlaceCandidates,
+              localCandidates,
               new Set(),
               'local-refill-final-repair',
-              new Set(finalResponse.plans.flatMap(getPlanPlaceIds)),
+              localUsedPlaceIds,
               candidateDebugSession ?? undefined,
               persona.stamina,
             )
+            if (repairResult.plan && getPlanPlaceIds(repairResult.plan).some(placeId =>
+              placeId !== localCandidates.featuredPlaceId && localUsedPlaceIds.has(placeId))) {
+              repairResult.issues.push('與其他方案重複使用地點，且沒有可用替代候選。')
+              repairResult.plan = null
+            }
             candidateDebugSession?.recordRepair(
               localPlan,
               repairResult.plan,
@@ -1012,6 +1073,12 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
           finalResponse.plans,
           nearbyPlaceCandidates,
         )
+        finalResponse.warnings = Array.from(new Set([...(finalResponse.warnings ?? []),
+          ...unresolvedPlanIds.map(planId => {
+            const reasons = validationSummaries.get(planId)?.slice(0, 2).join('；')
+            return `${getPlanLabel(planId)}未提供：${reasons || '沒有足夠且不與其他方案重複的合格地點。'}`
+          }),
+        ]))
       }
 
       if (finalResponse.plans.length === 0) {
@@ -1269,6 +1336,96 @@ function getPlanPlaceIds(plan: TripPlan) {
     .filter((placeId): placeId is string => Boolean(placeId))
 }
 
+function excludePreviouslyUsedPlanCandidates(
+  candidates: NearbyPlaceCandidates,
+  usedPlaceIds: Set<string>,
+): NearbyPlaceCandidates {
+  const available = (candidate: VerifiedPlaceCandidate) =>
+    candidate.placeId === candidates.featuredPlaceId || !usedPlaceIds.has(candidate.placeId)
+  return {
+    ...candidates,
+    allCandidates: candidates.allCandidates.filter(available),
+    otherCandidates: candidates.otherCandidates.filter(available),
+    firstStopCandidates: candidates.firstStopCandidates.filter(available),
+  }
+}
+
+function ensureFeaturedPlaceIncluded(plan: TripPlan, candidates: NearbyPlaceCandidates): TripPlan {
+  const featuredPlaceId = candidates.featuredPlaceId
+  const candidate = featuredPlaceId
+    ? candidates.allCandidates.find(place => place.placeId === featuredPlaceId)
+    : undefined
+  if (!candidate) return plan
+
+  const samePlace = (stop: Stop) => stop.placeId === candidate.placeId ||
+    normalizePlanPlaceName(stop.name) === normalizePlanPlaceName(candidate.name)
+  const featuredTypeKey = getPlanPlaceTypeKey(candidate)
+  const featuredKeywords = new Set(getPlanPlaceKeywordKeys(candidate))
+  const stops = plan.stops.filter(stop => {
+    if (samePlace(stop)) return true
+    const known = candidates.allCandidates.find(place => place.placeId === stop.placeId)
+    const evidence: PlaceTypeEvidence = {
+      name: stop.name,
+      types: known?.types ?? stop.googleTypes,
+      role: known?.role,
+      candidateRole: stop.candidateRole,
+      foodSubtype: stop.foodSubtype ?? known?.foodSubtype,
+    }
+    const typeKey = getPlanPlaceTypeKey(evidence)
+    const sameRequiredType = Boolean(featuredTypeKey && !featuredTypeKey.startsWith('food:') &&
+      typeKey === featuredTypeKey)
+    const sameRequiredKeyword = getPlanPlaceKeywordKeys(evidence).some(keyword => featuredKeywords.has(keyword))
+    return !sameRequiredType && !sameRequiredKeyword
+  })
+  const existingIndex = stops.findIndex(samePlace)
+  const existingStop = existingIndex >= 0 ? stops[existingIndex] : undefined
+  const stopType: Stop['type'] = candidate.role === 'food' ? 'food' : 'main_activity'
+  let featuredStopId = `required-featured-place-${plan.stops.length + 1}`
+  let featuredStopSuffix = 1
+  while (plan.stops.some(stop => stop.id === featuredStopId)) {
+    featuredStopId = `required-featured-place-${plan.stops.length + 1}-${featuredStopSuffix++}`
+  }
+  const requiredStop: Stop = {
+    ...existingStop,
+    id: existingStop?.id ?? featuredStopId,
+    name: candidate.name,
+    type: existingIndex >= 0 ? plan.stops[existingIndex].type : stopType,
+    description: existingStop?.description || `依照你的指定，將「${candidate.name}」納入主要行程。`,
+    address: candidate.address,
+    duration: Math.max(existingStop?.duration ?? 0,
+      candidate.role === 'food' ? MINIMUM_MEAL_DURATION_MINUTES : 40),
+    googleMapsUrl: candidate.googleMapsUrl,
+    placeId: candidate.placeId,
+    lat: candidate.lat,
+    lng: candidate.lng,
+    googleTypes: candidate.types,
+    candidateRole: candidate.role,
+    foodSubtype: candidate.foodSubtype,
+  }
+  const nextStops = [...stops]
+  if (existingIndex >= 0) nextStops[existingIndex] = requiredStop
+  else {
+    let insertAt = nextStops.length
+    if (typeof candidate.lat === 'number' && typeof candidate.lng === 'number' && nextStops.length > 1) {
+      let closestDistance = Number.POSITIVE_INFINITY
+      nextStops.forEach((stop, index) => {
+        if (typeof stop.lat !== 'number' || typeof stop.lng !== 'number') return
+        const distance = calculateDistance(candidate.lat!, candidate.lng!, stop.lat, stop.lng)
+        if (distance < closestDistance) {
+          closestDistance = distance
+          insertAt = Math.max(1, index + 1)
+        }
+      })
+    }
+    nextStops.splice(insertAt, 0, requiredStop)
+  }
+  return normalizePlanTotalTime({ ...plan, stops: nextStops, transportSegments: [] })
+}
+
+function normalizePlanPlaceName(value: string) {
+  return value.normalize('NFKC').toLocaleLowerCase('zh-TW').replace(/[\s\p{P}\p{S}]/gu, '')
+}
+
 function arePlansOverlapping(left: TripPlan, right: TripPlan) {
   const leftPlaceIds = getPlanPlaceIds(left)
   const rightPlaceIds = getPlanPlaceIds(right)
@@ -1304,12 +1461,16 @@ Hard constraints for real places:
 - Every stop must include a non-empty "name", "address", and "placeId".
 - Copy "name", "address", and "placeId" exactly from one injected candidate. Do not paraphrase or invent venue names.
 - Prefer higher score candidates. Use FOOD_CANDIDATES for food stops and MAIN_ACTIVITY_CANDIDATES for main activity stops.
-- Do not force every plan to include a food stop. Include food only when the trip overlaps lunch/dinner and a FOOD_CANDIDATE can be scheduled inside its opening window for at least 45 minutes.
-- Follow only the style tasks requested in this prompt; do not produce extra styles. Keep different plans meaningfully different. Avoid reusing the same placeId across different plans when there are viable alternatives, but reuse is allowed if the candidate pool is too constrained.
+- Candidate sections are JSON arrays. Before using a Shared candidate, prioritize candidates whose preferred_plan matches the requested style (Safe, Balanced, or Explore); use Shared only when opening hours, meal timing, or route feasibility makes the preferred candidates unsuitable. planScores are style-specific ranking hints, not overrides to hard constraints.
+- Do not force every plan to include a food stop. Include main meals for covered meal windows only, with at least 60 minutes inside its opening window; the route may include at most one main meal within 6 hours and three for longer trips. Cafes and dessert stops are separate short breaks.
+- Follow only the style tasks requested in this prompt; do not produce extra styles. Keep different plans meaningfully different. A placeId already allocated to another plan is unavailable; the user's required featured place is the only placeId allowed in every plan.
+- If the user specified a featured place, every plan must include that exact verified candidate. Prefer other candidates whose focusDistanceKm is smaller to keep the route around it.
+- Within one plan, do not schedule two places of the same specific type (for example, two parks, two museums, or two bookstores). Choose another verified type when available.
 - ${MEAL_SUITABILITY_PROMPT_RULE}
 - Every selected candidate must have known Google opening hours. Schedule it only inside that available window, make sure the visit ends no later than leaveBy, and do not select a candidate whose opening window cannot support at least 40 minutes of visit time in the user's trip window (45 minutes for food).
 - Treat bestSlots as the allowed position hint: early belongs in the first third, middle in the middle third, late in the final third. Do not place a candidate with only late availability in the first half of the route.
 - When FIRST_STOP_CANDIDATES_WITHIN_2KM exists, stops[0] must come from that section.
+- The first stop in every plan must be within 2 km of the start location when coordinates are available.
 - If a candidate list is provided but seems imperfect, still choose from that list instead of fabricating a place.
 - Return JSON only. No markdown. No commentary.
 `.trim()
@@ -1539,6 +1700,7 @@ export async function repairPlanForDelivery(
       replacements: [] }
     foodPurposeProvenance.set(plan, foodTrace)
   }
+  plan = repairExcessMainMeals(plan, input, candidates, crossPlanUsedPlaceIds, foodTrace)
   const usedPlaceIds = new Set<string>()
   const foodTimelineInput = { ...input, scheduleStartTime: plan.scheduleStartTime }
   const requiredFoodMeals = getRequiredMealWindows(foodTimelineInput)
@@ -1589,7 +1751,8 @@ export async function repairPlanForDelivery(
   const capacity = getScheduleCapacityMinutes(input)
   const startedWithOverflow = Boolean(capacity && getPlanActualDuration(routedPlan) > capacity)
   const initialCapacityRepair = allowCoverageRepair
-    ? await trimPlanToTimeWindow(shrinkToCapacity(routedPlan), input, resolveRoutes, diagnosticContext)
+    ? await trimPlanToTimeWindow(shrinkToCapacity(routedPlan), input, resolveRoutes, diagnosticContext,
+        candidates, crossPlanUsedPlaceIds)
     : { plan: routedPlan, routesFailed: false }
   const canAddStops = allowCoverageRepair && !startedWithOverflow && !initialRouteRepair.routesFailed &&
     initialCapacityRepair.plan.stops.length === scheduleAlignedStops.length
@@ -1609,7 +1772,7 @@ export async function repairPlanForDelivery(
   const mealCapacityRepair = allowCoverageRepair
     ? await trimPlanToTimeWindow(shrinkToCapacity(normalizePlanTotalTime({
         ...mealRepair.plan, stops: mealStops, transportSegments: mealRoutes.segments,
-      })), input, resolveRoutes, diagnosticContext)
+      })), input, resolveRoutes, diagnosticContext, candidates, crossPlanUsedPlaceIds)
     : initialCapacityRepair
   debug?.recordPlanTransition(routedPlan, mealCapacityRepair.plan, 'repair:capacity-and-required-meals', { attemptId,
     reason: 'existing_capacity_meal_and_availability_repairs_substep_unknown' })
@@ -1681,7 +1844,8 @@ export async function repairPlanForDelivery(
     ? shrinkToCapacity(coverageRepairedPlan)
     : coverageRepairedPlan
   const trimResult = allowCoverageRepair
-    ? await trimPlanToTimeWindow(capacityRepairedPlan, input, resolveRoutes, diagnosticContext)
+    ? await trimPlanToTimeWindow(capacityRepairedPlan, input, resolveRoutes, diagnosticContext,
+        candidates, crossPlanUsedPlaceIds)
     : { plan: coverageRepairedPlan, routesFailed: false }
   const trimmedPlan = trimResult.plan
   const postCoverageMealAlignment = allowCoverageRepair
@@ -1716,6 +1880,7 @@ export async function repairPlanForDelivery(
   const finalCapacityRepair = allowCoverageRepair
     ? await trimPlanToTimeWindow(
         shrinkToCapacity(finalTimingAlignment.plan), input, resolveRoutes, diagnosticContext,
+      candidates, crossPlanUsedPlaceIds,
       )
     : { plan: finalTimingAlignment.plan, routesFailed: false }
   // Timing/capacity changes can invalidate a previously satisfied meal. Reorder only;
@@ -1950,6 +2115,7 @@ export async function repairAndValidatePlanForDelivery(
   const routeContext = createSupplementRouteContext()
   // The existing safety/diversity pipeline chooses its result first. Nothing below
   // re-enters repair or fallback, so there is at most one allocation comparison.
+  plan = ensureFeaturedPlaceIncluded(plan, candidates)
   const result = await repairAndValidatePlanForDeliveryCore(plan, input, candidates, avoidedPlaceIds,
     phase, crossPlanUsedPlaceIds, debugSession, routeContext)
   const observedRemedy = (selected: TripPlan) => {
@@ -2007,8 +2173,9 @@ async function repairPlanVisitRequirements(plan: TripPlan, input: GenerateTripPl
   for (const requirement of assessVisitRequirements(plan, input, candidates)) {
     const before = assessVisitRequirements(selected, input, candidates)
     if (before.find(item => item.label === requirement.label)?.status === 'satisfied') continue
-    const used = new Set(selected.stops.map(stop => stop.placeId))
+    const used = new Set(selected.stops.map(stop => stop.placeId).filter((id): id is string => Boolean(id)))
     const available = candidates.allCandidates.filter(candidate => !used.has(candidate.placeId) &&
+      isCandidateTypeAvailableInPlan(candidate, used, candidates) &&
       candidate.openingHours?.isKnown && !candidate.openingHours.isNeverOpen)
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.placeId.localeCompare(b.placeId))
     const primary = available.filter(candidate => visitRequirementEvidence(requirement, candidate) === 'satisfied')
@@ -2402,12 +2569,26 @@ export async function getDeliveryPlanIssues(
   phase: string,
   options: DeliveryPlanIssueOptions = {},
 ) {
+  if (!isRecord(plan) || typeof plan.id !== 'string' || !Array.isArray(plan.stops) ||
+    !Array.isArray(plan.transportSegments) || plan.stops.some((stop) =>
+      !isRecord(stop) || typeof stop.id !== 'string' || typeof stop.name !== 'string' ||
+      !['main_activity', 'food', 'ending_or_transition'].includes(String(stop.type)) ||
+      !Number.isFinite(stop.duration) || stop.duration < 0 ||
+      (stop.lat !== undefined && !Number.isFinite(stop.lat)) ||
+      (stop.lng !== undefined && !Number.isFinite(stop.lng))) ||
+    plan.transportSegments.some((segment) =>
+      !isRecord(segment) || !Number.isFinite(segment.duration) || segment.duration < 0)) {
+    return ['行程資料格式錯誤，無法驗收']
+  }
+
   logPlanQualitySummary(plan, input, phase)
 
   const firstStopDistanceIssue = getFirstStopDistanceIssue(plan, input, options.candidates)
   const placesIssues = firstStopDistanceIssue ? [firstStopDistanceIssue] : []
   const hardIssues = getHardPlanQualityIssues(plan, input, placesIssues, { ...options, skipMealCoverage: true })
   hardIssues.push(...getForbiddenVisitIssues(plan, input, options.candidates))
+  const repeatedPlaceType = getRepeatedPlanPlaceType(plan)
+  if (repeatedPlaceType) hardIssues.push(repeatedPlaceType)
   if (hardIssues.length > 0) {
     return hardIssues
   }
@@ -2696,35 +2877,37 @@ function estimateLocalFallbackBudget(stops: Stop[], input: GenerateTripPlansRequ
   return estimatePlanBudget(stops, input)
 }
 
-const SOFT_DIVERSITY_SCORE_TOLERANCE = 6
-const SOFT_DIVERSITY_DISTANCE_TOLERANCE_KM = 1.2
+// Candidate selection never returns a place already allocated to an earlier plan.
+const SOFT_DIVERSITY_SCORE_TOLERANCE = 12
+const SOFT_DIVERSITY_DISTANCE_TOLERANCE_KM = 2.5
 
 export function pickSoftDiverseCandidate(
   candidatePool: VerifiedPlaceCandidate[],
   crossPlanUsedPlaceIds: Set<string> = new Set(),
   options: { preferredIndex?: number; scoreTolerance?: number; distanceToleranceKm?: number } = {},
 ) {
-  const eligibleCandidates = candidatePool.filter(isSoftDiversityEligibleCandidate)
+  const eligibleCandidates = candidatePool
+    .filter(isSoftDiversityEligibleCandidate)
+    .filter(candidate => !crossPlanUsedPlaceIds.has(candidate.placeId))
+    .sort((left, right) => (right.score ?? 0) - (left.score ?? 0) ||
+      (left.distanceKm ?? Number.POSITIVE_INFINITY) - (right.distanceKm ?? Number.POSITIVE_INFINITY))
   const topCandidate = pickRotatedItem(eligibleCandidates, options.preferredIndex ?? 0)
   if (!topCandidate) return null
-  if (!crossPlanUsedPlaceIds.has(topCandidate.placeId)) return topCandidate
 
   const scoreTolerance = options.scoreTolerance ?? SOFT_DIVERSITY_SCORE_TOLERANCE
   const distanceToleranceKm =
     options.distanceToleranceKm ?? SOFT_DIVERSITY_DISTANCE_TOLERANCE_KM
-  const alternative = eligibleCandidates.find(
-    (candidate) =>
-      candidate.placeId !== topCandidate.placeId &&
-      !crossPlanUsedPlaceIds.has(candidate.placeId) &&
-      isCandidateCloseEnoughForSoftDiversity(
+  const topAlternatives = eligibleCandidates.filter(
+    (candidate) => isCandidateCloseEnoughForSoftDiversity(
         candidate,
         topCandidate,
         scoreTolerance,
         distanceToleranceKm,
       ),
-  )
+  ).slice(0, 3)
 
-  return alternative ?? topCandidate
+  if (topAlternatives.length === 0) return topCandidate
+  return topAlternatives[Math.floor(Math.random() * topAlternatives.length)]
 }
 
 function isSoftDiversityEligibleCandidate(candidate: VerifiedPlaceCandidate) {
@@ -2773,6 +2956,137 @@ function candidateActivityPurpose(candidate: VerifiedPlaceCandidate) {
     googleTypes: candidate.types, candidateRole: candidate.role })
 }
 
+type PlaceTypeEvidence = {
+  name: string
+  types?: string[]
+  role?: string
+  candidateRole?: string
+  foodSubtype?: string
+}
+
+function getPlanPlaceTypeKey(place: PlaceTypeEvidence): string | null {
+  const types = new Set(place.types ?? [])
+  const name = place.name.toLocaleLowerCase('zh-TW')
+  const role = place.role ?? place.candidateRole
+  if (role === 'food') return `food:${place.foodSubtype ?? 'restaurant'}`
+
+  const typeKeys: Array<[string, string[], RegExp]> = [
+    ['park', ['park', 'national_park'], /(公園|park)/i],
+    ['trail', ['hiking_area'], /(步道|登山道|trail|hiking)/i],
+    ['museum', ['museum'], /(博物館|文物館|故事館|museum)/i],
+    ['art_gallery', ['art_gallery'], /(美術館|藝廊|畫廊|art gallery)/i],
+    ['market', ['market'], /(市場|市集|夜市|market)/i],
+    ['shopping_mall', ['shopping_mall', 'department_store'], /(購物中心|購物商場|百貨|mall)/i],
+    ['book_store', ['book_store'], /(書店|bookstore)/i],
+    ['zoo', ['zoo'], /(動物園|zoo)/i],
+    ['aquarium', ['aquarium'], /(水族館|aquarium)/i],
+    ['amusement_park', ['amusement_park'], /(遊樂園|主題樂園|amusement park)/i],
+    ['historical_landmark', ['historical_landmark'], /(古蹟|歷史建築|紀念館|historical)/i],
+    ['beach', ['beach'], /(海灘|沙灘|海水浴場|beach)/i],
+    ['gift_shop', ['gift_shop'], /(選物店|文創店|禮品店|gift shop)/i],
+    ['clothing_store', ['clothing_store'], /(服飾店|服裝店|clothing store)/i],
+    ['florist', ['florist'], /(花店|花藝|florist)/i],
+    ['home_goods_store', ['home_goods_store', 'furniture_store'], /(生活用品店|家具店|home goods)/i],
+    ['electronics_store', ['electronics_store'], /(電子用品店|3c|electronics store)/i],
+    ['shoe_store', ['shoe_store'], /(鞋店|shoe store)/i],
+    ['jewelry_store', ['jewelry_store'], /(珠寶店|首飾店|jewelry store)/i],
+    ['sporting_goods_store', ['sporting_goods_store'], /(運動用品店|sporting goods)/i],
+    ['toy_store', ['toy_store'], /(玩具店|toy store)/i],
+    ['store', ['store'], /\bstore\b/i],
+  ]
+  const match = typeKeys.find(([, placeTypes, pattern]) =>
+    placeTypes.some(type => types.has(type)) || pattern.test(name))
+  return match?.[0] ?? null
+}
+
+const PLAN_PLACE_KEYWORD_PATTERNS: Array<[string, RegExp]> = [
+  ['老街', /(老街|old street)/i],
+  ['夜市', /(夜市|night market)/i],
+  ['市場／市集', /(市場|市集|market|bazaar)/i],
+  ['商圈／購物街', /(商圈|購物街|購物中心|購物商場|百貨|shopping district|shopping mall)/i],
+  ['公園', /(公園|park)/i],
+  ['步道', /(步道|登山道|trail|hiking trail)/i],
+  ['博物館', /(博物館|文物館|故事館|museum)/i],
+  ['美術館／藝廊', /(美術館|藝廊|畫廊|art gallery)/i],
+  ['文化園區', /(文化園區|文創園區|文化中心|文創中心)/i],
+  ['觀光工廠', /(觀光工廠|觀光酒廠|觀光農場|visitor factory)/i],
+  ['農場／牧場', /(農場|牧場|休閒農園|farm|ranch)/i],
+  ['茶園／茶廠', /(茶園|茶廠|茶文化館|tea plantation)/i],
+  ['酒莊／酒廠', /(酒莊|酒廠|winery|brewery)/i],
+  ['花園／植物園', /(植物園|花園|花海|botanical garden)/i],
+  ['溫泉', /(溫泉|hot spring)/i],
+  ['瀑布', /(瀑布|waterfall)/i],
+  ['漁港', /(漁港|漁人碼頭|fishing harbor)/i],
+  ['露營區', /(露營區|露營地|營地|campground|camping site)/i],
+  ['遊樂園', /(遊樂園|主題樂園|amusement park|theme park)/i],
+  ['遊戲體驗', /(密室逃脫|保齡球|卡丁車|遊戲場|電玩場|escape room|bowling|go-kart)/i],
+  ['電影院／影城', /(電影院|影城|cinema|movie theater)/i],
+  ['動物園', /(動物園|zoo)/i],
+  ['水族館', /(水族館|aquarium)/i],
+  ['書店', /(書店|bookstore)/i],
+  ['圖書館', /(圖書館|library)/i],
+  ['觀景台', /(觀景台|展望台|觀景平台|observation deck|viewpoint)/i],
+  ['體驗館', /(體驗館|體驗園區|手作體驗|experience center)/i],
+]
+
+function getPlanPlaceKeywordKeys(place: PlaceTypeEvidence) {
+  return PLAN_PLACE_KEYWORD_PATTERNS
+    .filter(([, pattern]) => pattern.test(place.name))
+    .map(([keyword]) => keyword)
+}
+
+function getUsedPlanPlaceTypeKeys(usedPlaceIds: Set<string>, candidates: NearbyPlaceCandidates) {
+  return new Set(candidates.allCandidates
+    .filter(candidate => usedPlaceIds.has(candidate.placeId))
+    .map(getPlanPlaceTypeKey)
+    .filter((key): key is string => Boolean(key)))
+}
+
+function getUsedPlanPlaceKeywordKeys(usedPlaceIds: Set<string>, candidates: NearbyPlaceCandidates) {
+  return new Set(candidates.allCandidates
+    .filter(candidate => usedPlaceIds.has(candidate.placeId))
+    .flatMap(getPlanPlaceKeywordKeys))
+}
+
+function isCandidateTypeAvailableInPlan(
+  candidate: VerifiedPlaceCandidate,
+  usedPlaceIds: Set<string>,
+  candidates: NearbyPlaceCandidates,
+) {
+  const typeKey = getPlanPlaceTypeKey(candidate)
+  if (typeKey && !typeKey.startsWith('food:') && getUsedPlanPlaceTypeKeys(usedPlaceIds, candidates).has(typeKey)) return false
+  const usedKeywords = getUsedPlanPlaceKeywordKeys(usedPlaceIds, candidates)
+  return getPlanPlaceKeywordKeys(candidate).every(keyword => !usedKeywords.has(keyword))
+}
+
+function isStopTypeAvailableInPlan(
+  stop: Stop,
+  usedPlaceIds: Set<string>,
+  candidates: NearbyPlaceCandidates,
+) {
+  const typeKey = getPlanPlaceTypeKey(stop)
+  if (typeKey && !typeKey.startsWith('food:') && getUsedPlanPlaceTypeKeys(usedPlaceIds, candidates).has(typeKey)) return false
+  const usedKeywords = getUsedPlanPlaceKeywordKeys(usedPlaceIds, candidates)
+  return getPlanPlaceKeywordKeys(stop).every(keyword => !usedKeywords.has(keyword))
+}
+
+function getRepeatedPlanPlaceType(plan: TripPlan) {
+  const seen = new Set<string>()
+  const seenKeywords = new Set<string>()
+  for (const stop of plan.stops) {
+    const typeKey = getPlanPlaceTypeKey(stop)
+    if (typeKey && !typeKey.startsWith('food:')) {
+      if (seen.has(typeKey)) return `行程包含重複地點類型（${typeKey}），請改選其他類型的地點。`
+      seen.add(typeKey)
+    }
+    for (const keyword of getPlanPlaceKeywordKeys(stop)) {
+      if (seenKeywords.has(keyword)) return `行程景點名稱包含重複關鍵字「${keyword}」，請改選其他地點。`
+      seenKeywords.add(keyword)
+    }
+  }
+  return null
+}
+
 // Mandatory replacement still has a cross-purpose fallback. Purpose wins only among
 // candidates comparable by the existing score/distance tolerances, never as a hard gate.
 function pickPurposeAwareReplacement(stop: Stop, pool: VerifiedPlaceCandidate[], crossPlanUsed: Set<string>) {
@@ -2807,7 +3121,9 @@ function ensureStopHasVerifiedPlace(
     stop.googleMapsUrl &&
     !existingCandidate &&
     !usedPlaceIds.has(stop.placeId) &&
-    !avoidedPlaceIds.has(stop.placeId)
+    !avoidedPlaceIds.has(stop.placeId) &&
+    !crossPlanUsedPlaceIds.has(stop.placeId) &&
+    isStopTypeAvailableInPlan(stop, usedPlaceIds, candidates)
   ) {
     usedPlaceIds.add(stop.placeId)
     return stop
@@ -2825,7 +3141,10 @@ function ensureStopHasVerifiedPlace(
     servesRequiredMeal,
     input,
   )
-  if (!candidate) return stop
+  if (!candidate) {
+    if (stop.placeId) usedPlaceIds.add(stop.placeId)
+    return stop
+  }
 
   usedPlaceIds.add(candidate.placeId)
   const nextStop = applyCandidateToStop(stop, candidate)
@@ -2851,9 +3170,12 @@ export function pickCandidateForStop(
   input?: TripInput,
 ) {
   const existingCandidate = knownExistingCandidate ?? findMatchingCandidateForStop(stop, index, candidates)
+  const isPlanTypeAvailable = (candidate: VerifiedPlaceCandidate) =>
+    isCandidateTypeAvailableInPlan(candidate, usedPlaceIds, candidates)
 
   if (
     existingCandidate &&
+    isPlanTypeAvailable(existingCandidate) &&
     isCandidateAllowedForStopIndex(existingCandidate, index) &&
     isSoftDiversityEligibleCandidate(existingCandidate) &&
     !usedPlaceIds.has(existingCandidate.placeId) &&
@@ -2865,6 +3187,7 @@ export function pickCandidateForStop(
     const alternatives = filterCandidatePoolForStopIndex(candidates.allCandidates, index).filter(candidate =>
       candidate.placeId !== existingCandidate.placeId && !usedPlaceIds.has(candidate.placeId) &&
       !avoidedPlaceIds.has(candidate.placeId) && candidateActivityPurpose(candidate) === purpose &&
+      isPlanTypeAvailable(candidate) &&
       (!input || arrivalMinutes === undefined || !isCandidateOpenForVisit(existingCandidate, arrivalMinutes, stop.duration) ||
         preservesCoreVisitRequirements(stop, candidate, input, candidates)) &&
       (arrivalMinutes === undefined || isCandidateOpenForVisit(candidate, arrivalMinutes,
@@ -2897,7 +3220,7 @@ export function pickCandidateForStop(
         : candidates.allCandidates
       : getCandidatePoolByStopType(stop, candidates)
 
-  const scopedPool = filterCandidatePoolForStopIndex(pool, index)
+  const scopedPool = filterCandidatePoolForStopIndex(pool, index).filter(isPlanTypeAvailable)
   const primaryPool = filterCandidatePoolForStopIndex(
     existingCandidate ? mergeCandidatePools([existingCandidate], scopedPool) : scopedPool,
     index,
@@ -3046,6 +3369,7 @@ function pickCandidateForStopAvailabilitySlot(
         (item) =>
           !usedPlaceIds.has(item.placeId) &&
           !avoidedPlaceIds.has(item.placeId) &&
+          isCandidateTypeAvailableInPlan(item, usedPlaceIds, candidates) &&
           isCandidateAvailableForSchedule(
             item,
             requiredSlot,
@@ -3432,14 +3756,14 @@ function selectMealCandidate(
       (candidate) =>
         isFoodCandidate(candidate) &&
         !usedPlaceIds.has(candidate.placeId) &&
+        isCandidateTypeAvailableInPlan(candidate, usedPlaceIds, candidates) &&
         (!requireFirstStopDistance || isFirstStopCandidateWithinDistance(candidate)),
     )
 
   const mealWindowCandidates = foodCandidates.filter((candidate) =>
     isCandidateOpenDuringMealWindow(candidate, mealWindow),
   )
-  // No route can rescue a candidate that cannot fit even the existing 45-minute
-  // minimum anywhere in this meal window. This is the same final hours rule.
+  // No route can rescue a candidate that cannot fit a full one-hour meal in this window.
   const pool = mealWindowCandidates
   const bestScore = Math.max(...pool.map(candidate => candidate.score ?? 0))
 
@@ -3570,23 +3894,30 @@ export async function trimPlanToTimeWindow(
   input: GenerateTripPlansRequest['input'],
   resolveRoutes: typeof repairTransportSegments = repairTransportSegments,
   diagnostics?: { session: TripCandidateDebugSession; stage: DiagnosticStageContext },
+  candidates?: NearbyPlaceCandidates,
+  crossPlanUsedPlaceIds: Set<string> = new Set(),
 ): Promise<{ plan: TripPlan; routesFailed: boolean }> {
   const allowedMinutes = getAllowedTripMinutes(input)
-  if (!allowedMinutes || plan.stops.length <= 2) {
+  if (!allowedMinutes) {
     return { plan: normalizePlanTotalTime(plan), routesFailed: false }
   }
 
   let nextPlan = normalizePlanTotalTime(plan)
   let routesFailed = false
+  let repairPasses = 0
 
-  while (nextPlan.stops.length > 2 && shouldTrimTailStop(nextPlan, input)) {
+  while (repairPasses++ < 12 && shouldTrimTailStop(nextPlan, input)) {
     let acceptedPlan: TripPlan | null = null
     const beforeMinutes = getPlanActualDuration(nextPlan)
     // Keep the first stop; try non-food stops from the tail before redundant food.
-    const removalIndexes = nextPlan.stops.map((_stop, index) => index).slice(1).reverse()
+    const removalIndexes = nextPlan.stops.length > 2
+      ? nextPlan.stops.map((_stop, index) => index).slice(1).reverse()
       .sort((left, right) => Number(nextPlan.stops[left].type === 'food') -
         Number(nextPlan.stops[right].type === 'food'))
+      : []
     for (const removalIndex of removalIndexes) {
+      if (nextPlan.stops[removalIndex].placeId &&
+        nextPlan.stops[removalIndex].placeId === candidates?.featuredPlaceId) continue
       const stops = nextPlan.stops.filter((_stop, index) => index !== removalIndex)
       const mealWindows = getRequiredMealWindows(input)
       // Preserve every required meal, including single-window trips.
@@ -3615,16 +3946,96 @@ export async function trimPlanToTimeWindow(
       )
       if (!isAboveMinimumCoverage(candidatePlan, input)) continue
       if (getMissingMealWindows(candidatePlan.stops, input, mealWindows, candidatePlan.transportSegments).length > 0) continue
-      if (getFirstStopDistanceIssue(candidatePlan, input)) continue
-      if ((await getDeliveryPlanIssues(candidatePlan, input, 'capacity-trim')).length > 0) continue
+      if (getFirstStopDistanceIssue(candidatePlan, input, candidates)) continue
+      const remainingIssues = await getDeliveryPlanIssues(candidatePlan, input, 'capacity-trim', { candidates })
+      if (remainingIssues.some(issue => !issue.startsWith('行程超出可安排時間'))) continue
       acceptedPlan = candidatePlan
       break
+    }
+    if (!acceptedPlan && candidates && getPlanActualDuration(nextPlan) > allowedMinutes) {
+      const replacement = await findFasterCandidatePlan(
+        nextPlan, input, candidates, crossPlanUsedPlaceIds, resolveRoutes,
+      )
+      routesFailed = routesFailed || replacement.routesFailed
+      acceptedPlan = replacement.plan
     }
     if (!acceptedPlan) break
     nextPlan = acceptedPlan
   }
 
   return { plan: nextPlan, routesFailed }
+}
+
+async function findFasterCandidatePlan(
+  plan: TripPlan,
+  input: GenerateTripPlansRequest['input'],
+  candidates: NearbyPlaceCandidates,
+  crossPlanUsedPlaceIds: Set<string>,
+  resolveRoutes: typeof repairTransportSegments,
+): Promise<{ plan: TripPlan | null; routesFailed: boolean }> {
+  const beforeMinutes = getPlanActualDuration(plan)
+  let routesFailed = false
+  let attempts = 0
+  const stopIndexes = plan.stops.map((_stop, index) => index).slice(1).reverse()
+
+  for (const index of stopIndexes) {
+    const stop = plan.stops[index]
+    if (stop.placeId === candidates.featuredPlaceId) continue
+    const existingCandidate = findMatchingCandidateForStop(stop, index, candidates)
+    const usedIds = new Set(plan.stops.filter((_item, stopIndex) => stopIndex !== index)
+      .map(item => item.placeId).filter((placeId): placeId is string => Boolean(placeId)))
+    const arrival = getEstimatedArrivalMinutesForStop(plan.stops, index, input, plan.transportSegments)
+    const pool = getCandidatePoolByStopType(stop, candidates)
+      .filter(candidate => candidate.placeId !== stop.placeId &&
+        !usedIds.has(candidate.placeId) && !crossPlanUsedPlaceIds.has(candidate.placeId) &&
+        isCandidateAllowedForStopIndex(candidate, index) &&
+        isCandidateTypeAvailableInPlan(candidate, usedIds, candidates) &&
+        !isForbiddenStop(applyCandidateToStop(stop, candidate), input, candidates) &&
+        (!existingCandidate || candidateActivityPurpose(candidate) === candidateActivityPurpose(existingCandidate)) &&
+        (arrival === undefined || isCandidateOpenForVisit(candidate, arrival,
+          Math.max(getMinimumStopDuration(stop), stop.duration))))
+      .sort((left, right) => getCandidateRouteDetour(left, index, plan.stops) -
+        getCandidateRouteDetour(right, index, plan.stops) ||
+        (right.score ?? 0) - (left.score ?? 0))
+
+    for (const candidate of pool.slice(0, 3)) {
+      if (attempts++ >= 6) return { plan: null, routesFailed }
+      const stops = plan.stops.map((item, stopIndex) => stopIndex === index
+        ? applyCandidateToStop({ ...item, description: '' }, candidate) : item)
+      const routeRepair = await resolveRoutes(plan.transportSegments ?? [], stops, plan.transportMode)
+      if (routeRepair.routesFailed) {
+        routesFailed = true
+        continue
+      }
+      const trial = normalizePlanTotalTime({ ...plan, stops, transportSegments: routeRepair.segments })
+      if (getPlanActualDuration(trial) >= beforeMinutes || !isAboveMinimumCoverage(trial, input) ||
+        getFirstStopDistanceIssue(trial, input, candidates)) continue
+      const issues = await getDeliveryPlanIssues(trial, input, 'capacity-route-research', { candidates })
+      if (issues.some(issue => !issue.startsWith('行程超出可安排時間'))) continue
+      console.info('[capacity-route-candidate-replaced]', {
+        planId: plan.id, from: stop.name, to: candidate.name,
+        beforeMinutes, afterMinutes: getPlanActualDuration(trial),
+      })
+      return { plan: trial, routesFailed: false }
+    }
+  }
+
+  return { plan: null, routesFailed }
+}
+
+function getCandidateRouteDetour(
+  candidate: VerifiedPlaceCandidate,
+  index: number,
+  stops: Stop[],
+) {
+  const neighbors = [stops[index - 1], stops[index + 1]].filter(Boolean)
+  if (typeof candidate.lat === 'number' && typeof candidate.lng === 'number' && neighbors.length &&
+    neighbors.every(stop => typeof stop.lat === 'number' && typeof stop.lng === 'number')) {
+    return neighbors.reduce((total, stop) => total + calculateDistance(
+      candidate.lat!, candidate.lng!, stop.lat!, stop.lng!,
+    ), 0)
+  }
+  return candidate.distanceKm ?? Number.POSITIVE_INFINITY
 }
 
 function shouldTrimTailStop(plan: TripPlan, input: GenerateTripPlansRequest['input']) {
@@ -3802,10 +4213,14 @@ export async function expandStopsForLongTrip(
         duration: getDefaultStopDuration(inferStopTypeFromCandidate(candidate)),
       }, candidate),
     }
-    let comparison = await chooseSupplementalInsertion({ ...options, pool: candidatePool })
+    const uniqueTypePool = candidatePool.filter(candidate =>
+      isCandidateTypeAvailableInPlan(candidate, usedPlaceIds, candidates))
+    let comparison = await chooseSupplementalInsertion({ ...options, pool: uniqueTypePool })
     // Share the same round and plan budgets on the broad-pool fallback.
     if (!comparison.choice && comparison.calls === 0 && candidatePool !== allCandidatePool) {
-      comparison = await chooseSupplementalInsertion({ ...options, pool: allCandidatePool })
+      const uniqueFallbackPool = allCandidatePool.filter(candidate =>
+        isCandidateTypeAvailableInPlan(candidate, usedPlaceIds, candidates))
+      comparison = await chooseSupplementalInsertion({ ...options, pool: uniqueFallbackPool })
     }
     if (!comparison.choice) {
       routesFailed = comparison.routesFailed
@@ -3869,8 +4284,14 @@ export function selectSupplementalCandidate(
   // Preserve the legacy fourth argument slot; diversity still uses the fifth.
   ...[, crossPlanUsedPlaceIds = new Set<string>()]: [rotationOffset?: number, crossPlanUsedPlaceIds?: Set<string>]
 ) {
+  const usedTypeKeys = new Set(candidatePool
+    .filter(candidate => usedPlaceIds.has(candidate.placeId))
+    .map(getPlanPlaceTypeKey)
+    .filter((key): key is string => Boolean(key)))
   const unusedCandidates = candidatePool.filter((candidate) => {
     if (usedPlaceIds.has(candidate.placeId)) return false
+    const typeKey = getPlanPlaceTypeKey(candidate)
+    if (typeKey && usedTypeKeys.has(typeKey)) return false
 
     return isCandidateOpenForVisit(
       candidate,
@@ -4113,6 +4534,28 @@ function getHardPlanQualityIssues(
   const scheduleCapacityMinutes = getScheduleCapacityMinutes(input)
   const mealCoverageIssues = options.skipMealCoverage ? [] : getRequiredMealCoverageIssues(plan, input)
 
+  const requiredAttractionCount = (getAllowedTripMinutes(input) ?? 0) <= 6 * 60 ? 1 : 2
+  const mainAttractionCount = plan.stops.filter(stop => isMainAttractionStop(stop, input, options.candidates)).length
+  if (mainAttractionCount < requiredAttractionCount) {
+    issues.push(`主要景點不足（目前 ${mainAttractionCount} 個，至少需要 ${requiredAttractionCount} 個）`)
+  }
+  const maximumAttractionCount = (getAllowedTripMinutes(input) ?? 0) > 6 * 60 ? 5 : 2
+  if (mainAttractionCount > maximumAttractionCount) {
+    const planLength = (getAllowedTripMinutes(input) ?? 0) > 6 * 60 ? '長程' : '短程'
+    issues.push(`主要景點過多（目前 ${mainAttractionCount} 個，${planLength}方案最多安排 ${maximumAttractionCount} 個）`)
+  }
+
+  const mainMealLimit = input.tags.includes('no_full_meals')
+    ? 0
+    : (getAllowedTripMinutes(input) ?? 0) <= 6 * 60 ? 1 : 3
+  const mainMealCount = plan.stops.filter(stop =>
+    !(input.tags.includes('no_full_meals') && isFeaturedPlaceStop(stop, input, options.candidates)) &&
+      isMainMealStop(stop, options.candidates),
+  ).length
+  if (mainMealCount > mainMealLimit) {
+    issues.push(`主餐安排過多（目前 ${mainMealCount} 個，最多 ${mainMealLimit} 個）`)
+  }
+
   plan.stops.forEach((stop) => {
     if (stop.duration < getMinimumMeaningfulStopDuration(stop)) {
       issues.push(`${stop.name} 停留時間過短（${stop.duration} 分鐘）`)
@@ -4139,6 +4582,126 @@ function getHardPlanQualityIssues(
   }
 
   return Array.from(new Set([...issues, ...mealCoverageIssues]))
+}
+
+function isMainAttractionStop(stop: Stop, input: TripInput, candidates?: NearbyPlaceCandidates) {
+  if (isFeaturedPlaceStop(stop, input, candidates)) return true
+  const candidate = candidates?.allCandidates.find(place => place.placeId === stop.placeId)
+  const foodSubtype = stop.foodSubtype ?? candidate?.foodSubtype
+  if (['cafe', 'dessert', 'snack'].includes(foodSubtype ?? '')) return false
+  if (candidate?.role === 'food') return foodSubtype === 'restaurant' && stop.type === 'main_activity'
+  if (stop.type === 'main_activity' || stop.candidateRole === 'shopping' || stop.candidateRole === 'open_space') return true
+  if (candidate?.role === 'shopping' || candidate?.role === 'main_activity' || candidate?.role === 'open_space') return true
+  return (input.category === 'food' || input.tags.includes('food_first')) &&
+    isMainMealStop(stop, candidates)
+}
+
+function isFeaturedPlaceStop(stop: Stop, input: TripInput, candidates?: NearbyPlaceCandidates) {
+  return Boolean(input.featuredPlaceName &&
+    (stop.placeId === candidates?.featuredPlaceId ||
+      normalizePlanPlaceName(stop.name) === normalizePlanPlaceName(input.featuredPlaceName)))
+}
+
+function isMainMealStop(stop: Stop, candidates?: NearbyPlaceCandidates) {
+  if (stop.type !== 'food') return false
+  const candidate = candidates?.allCandidates.find(place => place.placeId === stop.placeId)
+  if (candidate) {
+    if (candidate.role !== 'food') return false
+    if (candidate.foodSubtype) return candidate.foodSubtype === 'restaurant'
+  }
+  if (stop.type !== 'food' && stop.candidateRole !== 'food') return false
+  return !/(咖啡|甜點|蛋糕|烘焙|麵包|冰店|茶館|cafe|coffee|dessert|bakery|tea house)/i.test(stop.name)
+}
+
+function repairExcessMainMeals(
+  plan: TripPlan,
+  input: TripInput,
+  candidates: NearbyPlaceCandidates,
+  crossPlanUsedPlaceIds: Set<string>,
+  foodTrace: FoodPurposeProvenance,
+) {
+  const duration = getAllowedTripMinutes(input) ?? 0
+  const mealLimit = input.tags.includes('no_full_meals') ? 0 : duration <= 6 * 60 ? 1 : 3
+  const requiredWindows = getRequiredMealWindows(input)
+  const indexedMeals = plan.stops.flatMap((stop, index) =>
+    isMainMealStop(stop, candidates) &&
+      !(input.tags.includes('no_full_meals') && isFeaturedPlaceStop(stop, input, candidates))
+      ? [{ stop, index }] : [],
+  )
+  if (indexedMeals.length <= mealLimit) return plan
+
+  const rankedMeals = indexedMeals.map(item => {
+    const arrival = getEstimatedArrivalMinutesForStop(plan.stops, item.index, input, plan.transportSegments)
+    const coveredWindows = requiredWindows.filter(window =>
+      isStopAlignedWithMealWindow(arrival, item.stop.duration, window)).length
+    return { ...item, arrival, coveredWindows,
+      featured: isFeaturedPlaceStop(item.stop, input, candidates) }
+  }).sort((left, right) => Number(right.featured) - Number(left.featured) ||
+    right.coveredWindows - left.coveredWindows || left.index - right.index)
+  const keptMealIds = new Set(rankedMeals.slice(0, mealLimit).map(item => item.stop.id))
+  const excessMeals = rankedMeals.filter(item => !keptMealIds.has(item.stop.id))
+  let stops = [...plan.stops]
+  let changed = false
+
+  for (const excess of excessMeals) {
+    const index = stops.findIndex(stop => stop.id === excess.stop.id)
+    if (index < 0) continue
+    const stop = stops[index]
+    const arrival = getEstimatedArrivalMinutesForStop(stops, index, input, plan.transportSegments)
+    const usedIds = new Set(stops.filter((_item, stopIndex) => stopIndex !== index)
+      .map(item => item.placeId).filter((id): id is string => Boolean(id)))
+    const outdoorRequested = input.category === 'outdoor' ||
+      /(公園|步道|戶外|自然景點|森林遊樂|登山|爬山|健行|郊遊|海岸景點)/.test(
+        (input.customCategory ?? '').normalize('NFKC'),
+      )
+    const existingAttractionCount = stops.filter(item =>
+      isMainAttractionStop(item, input, candidates)).length
+    const projectedAttractionCount = existingAttractionCount -
+      Number(isMainAttractionStop(stop, input, candidates)) + 1
+    const maximumAttractionCount = duration > 6 * 60 ? 5 : 2
+    const canReplaceWithAttraction = projectedAttractionCount <= maximumAttractionCount
+    const replacementOptions = candidates.allCandidates.flatMap(candidate => {
+      const isFoodBreak = candidate.role === 'food' &&
+        ['cafe', 'dessert', 'snack'].includes(candidate.foodSubtype ?? '')
+      const isActivity = canReplaceWithAttraction &&
+        (candidate.role === 'main_activity' || candidate.role === 'shopping' ||
+          (candidate.role === 'open_space' && outdoorRequested))
+      if ((!isFoodBreak && !isActivity) || usedIds.has(candidate.placeId) ||
+        crossPlanUsedPlaceIds.has(candidate.placeId) ||
+        !isCandidateTypeAvailableInPlan(candidate, usedIds, candidates) ||
+        !isCandidateAllowedForStopIndex(candidate, index)) return []
+
+      const appliedStop = applyCandidateToStop({ ...stop, description: '' }, candidate)
+      const replacementStop = isFoodBreak ? {
+        ...appliedStop,
+        duration: Math.max(getMinimumStopDuration(appliedStop), Math.min(appliedStop.duration, 60)),
+      } : appliedStop
+      if ((isActivity && !isMainAttractionStop(replacementStop, input, candidates)) ||
+        isForbiddenStop(replacementStop, input, candidates)) return []
+      if (arrival !== undefined &&
+        !isCandidateOpenForVisit(candidate, arrival, replacementStop.duration)) return []
+      return [{ candidate, replacementStop, isActivity }]
+    }).sort((left, right) => Number(right.isActivity) - Number(left.isActivity) ||
+      getCandidateRouteDetour(left.candidate, index, stops) -
+        getCandidateRouteDetour(right.candidate, index, stops) ||
+      (right.candidate.score ?? 0) - (left.candidate.score ?? 0))
+
+    const replacement = replacementOptions[0]
+    if (replacement) {
+      stops[index] = replacement.replacementStop
+      recordFoodReplacement(foodTrace, stop, replacement.replacementStop, 'safety')
+      console.info('[excess-main-meal-replaced]', { planId: plan.id,
+        from: stop.name, to: replacement.replacementStop.name,
+        replacementType: replacement.isActivity ? replacement.candidate.role : replacement.candidate.foodSubtype })
+    } else {
+      stops.splice(index, 1)
+      console.info('[excess-main-meal-removed]', { planId: plan.id, name: stop.name,
+        reason: 'no eligible cafe, dessert, or snack candidate' })
+    }
+    changed = true
+  }
+
+  return changed ? normalizePlanTotalTime({ ...plan, stops, transportSegments: [] }) : plan
 }
 
 function formatRetryValidationSummaries(
@@ -4599,6 +5162,40 @@ function createUserScopedSupabaseClient(accessToken: string): PointsSupabaseClie
   }) as unknown as PointsSupabaseClient
 }
 
+function createRegionPlaceIdCache() {
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || ''
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || ''
+  if (!supabaseUrl || !serviceRoleKey) return undefined
+
+  const client = createClient(supabaseUrl, serviceRoleKey, {
+    global: { fetch: createNodeHttpsFetch() },
+    auth: { persistSession: false },
+  }) as unknown as RegionPlaceIdCacheClient
+
+  return {
+    async load(regionKey: string) {
+      const { data, error } = await client
+        .from('region_place_id_cache')
+        .select('place_id')
+        .eq('region_key', regionKey)
+        .order('last_seen_at', { ascending: false })
+        .limit(100)
+      if (error) throw new Error(error.message)
+      return (data ?? [])
+        .map((row) => row.place_id)
+        .filter((placeId): placeId is string => typeof placeId === 'string')
+    },
+    async save(regionKey: string, placeIds: string[]) {
+      const lastSeenAt = new Date().toISOString()
+      const { error } = await client.from('region_place_id_cache').upsert(
+        placeIds.map((placeId) => ({ region_key: regionKey, place_id: placeId, last_seen_at: lastSeenAt })),
+        { onConflict: 'region_key,place_id' },
+      )
+      if (error) throw new Error(error.message)
+    },
+  }
+}
+
 async function getAvailablePoints(
   supabase: PointsSupabaseClient,
 ): Promise<number> {
@@ -4701,40 +5298,26 @@ function parseRequestBody(body: unknown): GenerateTripPlansRequest | null {
   const input = body.input
   const location = input.location
   if (!isValidTripLocation(location) ||
+    (input.featuredPlaceName !== undefined &&
+      (typeof input.featuredPlaceName !== 'string' || input.featuredPlaceName.length > 120)) ||
     typeof input.startTime !== 'string' || input.startTime.length > 10 ||
     typeof input.endTime !== 'string' || input.endTime.length > 10 ||
     !Array.isArray(input.tags) || input.tags.length > 10 || !input.tags.every((tag) => typeof tag === 'string' && tag.length <= 40) ||
     (location.lat !== undefined && !isFiniteCoordinate(location.lat, -90, 90)) ||
     (location.lng !== undefined && !isFiniteCoordinate(location.lng, -180, 180))) return null
 
-  return body as GenerateTripPlansRequest
-}
+  const recentPlaceIds = Array.isArray(body.recentPlaceIds)
+    ? Array.from(new Set(body.recentPlaceIds
+      .filter((placeId): placeId is string => typeof placeId === 'string')
+      .map((placeId) => placeId.trim())
+      .filter((placeId) => placeId.length > 0 && placeId.length <= 180)))
+      .slice(0, 80)
+    : []
 
-async function buildOpenAiErrorMessage(response: Response) {
-  const detail = await readOpenAiErrorDetail(response)
-
-  if (response.status === 401) {
-    return 'OpenAI API key 無法通過驗證，請確認 Vercel 的 OPENAI_API_KEY。'
-  }
-
-  if (response.status === 429) {
-    return detail
-      ? `OpenAI 額度或請求量暫時受限：${detail}`
-      : 'OpenAI 額度或請求量暫時受限，請確認帳戶額度或稍後再試。'
-  }
-
-  return detail
-    ? `OpenAI API 呼叫失敗：${detail}`
-    : 'OpenAI API 呼叫失敗，請稍後再試。'
-}
-
-async function readOpenAiErrorDetail(response: Response) {
-  try {
-    const data = (await response.json()) as OpenAiErrorResponse
-
-    return data.error?.message ?? ''
-  } catch {
-    return ''
+  return {
+    generationId: typeof body.generationId === 'string' ? body.generationId : undefined,
+    input: body.input as GenerateTripPlansRequest['input'],
+    recentPlaceIds,
   }
 }
 
@@ -4791,11 +5374,5 @@ async function getMergedPersona(
     diet: dbPersona.persona_diet || SYSTEM_DEFAULT_PERSONA.diet,
     transportMode: input.transportMode || dbPersona.persona_transport_mode || undefined,
     people: input.people || dbPersona.persona_people || 2,
-  }
-}
-
-type OpenAiErrorResponse = {
-  error?: {
-    message?: string
   }
 }

@@ -1,4 +1,5 @@
 import type { Stop, TripInput, TripPlan } from '../../src/types/trip.js'
+import { getMinimumRecommendedStopCount } from '../../src/services/ai/recommendationPacing.js'
 import { getScheduleCapacityMinutes, type TripWindowInput } from './trip-planning-rules.js'
 
 export function getPlanActualDuration(plan: TripPlan) {
@@ -21,15 +22,7 @@ export function estimatePlanBudget(stops: Stop[], input: Pick<TripInput, 'people
 }
 
 export function getMinimumStopCountForLongTrip(input: TripWindowInput) {
-  const scheduleCapacityMinutes = getScheduleCapacityMinutes(input)
-  if (!scheduleCapacityMinutes) return 2
-
-  if (scheduleCapacityMinutes > 16 * 60) return 6
-  if (scheduleCapacityMinutes > 12 * 60) return 5
-  if (scheduleCapacityMinutes > 8 * 60) return 4
-  if (scheduleCapacityMinutes > 4 * 60) return 3
-
-  return 2
+  return getMinimumRecommendedStopCount(getScheduleCapacityMinutes(input))
 }
 
 export function getDefaultStopDuration(type: Stop['type']) {

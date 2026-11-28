@@ -20,6 +20,7 @@ export type Persona = {
 export type GenerateTripPlansRequest = {
   generationId?: string
   input: TripInput
+  recentPlaceIds?: string[]
   persona?: Persona
   accessToken?: string
   signal?: AbortSignal

@@ -18,7 +18,7 @@ async function deliver(t, kind = 'pressure', style = 'explore') {
   const source = structuredClone(f.plan)
   const result = await repairAndValidatePlanForDelivery(f.plan, f.input, f.candidates, new Set(),
     'duration-test', f.crossPlanUsed, debug)
-  assert.ok(result.plan)
+  assert.ok(result.plan, `delivery rejected: ${result.issues.join('、')}`)
   assert.equal(result.routesFailed, false)
   assert.deepEqual(result.issues, [])
   assert.deepEqual(await getDeliveryPlanIssues(result.plan, f.input, 'duration-final', { candidates: f.candidates }), [])

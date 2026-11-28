@@ -39,6 +39,7 @@ test('預估交通以每段 18 分鐘計算', () => {
 })
 
 test('長時段最低站數依有效時長分級', () => {
+  assert.equal(getMinimumStopCountForLongTrip(input('12:45', '13:45')), 1)
   assert.equal(getMinimumStopCountForLongTrip(input('12:45', '14:45')), 2)
   assert.equal(getMinimumStopCountForLongTrip(input('12:45', '18:45')), 3)
   assert.equal(getMinimumStopCountForLongTrip(input('12:45', '22:45')), 4)

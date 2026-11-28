@@ -33,6 +33,16 @@ test('節奏問題包含短站與軟性診斷，但不直接決定硬擋', () =>
   ])
 })
 
+test('站點數建議依行程時長提示，但不取代安全與時間驗收', () => {
+  const plan = {
+    stops: [stop('博物館', 'main_activity', 90), stop('美術館', 'main_activity', 90)],
+    transportSegments: [{ duration: 5 }],
+  }
+  const issues = getPlanRhythmIssues(plan, input('10:00', '15:00'))
+  assert.ok(issues.includes('站點數低於行程時長建議（目前 2 個，建議至少 3 個）'))
+  assert.equal(issues.some(issue => issue.includes('行程超出可安排時間')), false)
+})
+
 test('連續與總量相似景點偵測維持 open_space 分類', () => {
   const stops = [
     stop('澄清湖風景區', 'main_activity', 60),

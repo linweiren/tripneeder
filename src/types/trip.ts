@@ -52,6 +52,7 @@ export type TripInput = {
   people?: number
   tags: TripTag[]
   location: TripLocation
+  featuredPlaceName?: string
 }
 
 export type Stop = {
@@ -98,6 +99,7 @@ export type NearbyPlaceCandidates = {
   firstStopCandidates: VerifiedPlaceCandidate[]
   otherCandidates: VerifiedPlaceCandidate[]
   allCandidates: VerifiedPlaceCandidate[]
+  featuredPlaceId?: string
 }
 
 export type TripPlan = {

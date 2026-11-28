@@ -3,6 +3,7 @@ import type {
   Persona,
 } from './types.js'
 import { MEAL_SUITABILITY_PROMPT_RULE } from './mealSuitability.js'
+import { getRecommendedStopCountRange } from './recommendationPacing.js'
 import { isTripPlanType, normalizeTripPlanIdentities, TRIP_PLAN_TYPES } from './tripPlanIdentity.js'
 import type {
   BudgetLevel,
@@ -83,6 +84,7 @@ export function buildTripPrompt(input: TripInput, persona?: Persona, nearbyPlace
   const allowedMinutes = getAllowedTripMinutes(input)
   const coverageBasisMinutes = getCoverageBasisMinutes(input)
   const scheduleCapacityMinutes = getScheduleCapacityMinutes(input)
+  const recommendedStopCountRange = getRecommendedStopCountRange(scheduleCapacityMinutes)
   const minimumActualMinutes = coverageBasisMinutes
     ? Math.ceil(coverageBasisMinutes * getRequiredCoverageRatio(coverageBasisMinutes))
     : null
@@ -129,15 +131,17 @@ export function buildTripPrompt(input: TripInput, persona?: Persona, nearbyPlace
 
   const nearbyPlacesContext = nearbyPlaces
     ? `
-- 起點附近的真實地點參考（來自 Google Maps 即時搜尋）：
+- 起點及指定主要景點附近的真實地點參考（來自 Google Maps 即時搜尋）：
 ${nearbyPlaces}
 
 重要指示：
 1. 本次所有方案的 stops 只能從上方 Google Maps 候選清單挑選，不可自創、改寫 or 使用清單外地點。
 2. stop.name 必須逐字複製候選清單的 name；stop.address 必須逐字複製同一筆候選的 address；若候選資料含 placeId，請原樣填入 stop.placeId。
 3. 第一站（即每個 plan 的 stops[0]）必須從 FIRST_STOP_CANDIDATES_WITHIN_2KM 區塊挑選；若該區塊存在，禁止使用其他區塊作為第一站。
-4. 不可使用「特色小吃」「親民餐廳」「附近餐廳」「咖啡廳」「景點」這類空泛名稱。
-5. 若候選清單沒有適合的地點，也不要補入清單外地點；請改用清單內較接近需求的地點組合。
+4. 候選資料是 JSON；preferred_plan 是 Safe、Balanced、Explore 的軟性配額標記。各方案優先從相同 preferred_plan 的主活動及正餐候選中選擇；只有營業時間、餐期或順路條件不成立時，才使用 preferred_plan 為 Shared 的備援。
+5. preferred_plan 只是選擇優先序，仍須完整遵守營業時間、距離、餐期、路線及候選類型規則；不得為了符合標記而選不合法的地點。
+6. 不可使用「特色小吃」「親民餐廳」「附近餐廳」「咖啡廳」「景點」這類空泛名稱。
+7. 若候選清單沒有適合的地點，也不要補入清單外地點；請改用清單內較接近需求的地點組合。
 `.trim()
     : `
 - 警告：目前無法取得起點附近的即時地點清單。
@@ -150,8 +154,9 @@ ${nearbyPlaces}
 ${styleTasks}
 - 各風格都以使用者的主題、興趣、體力與偏好為優先，遵守相同的合法性、餐期、營業時間、合理停留與時間容量規則。
 - 候選 score 已含現有個人化結果，作為共同品質依據；不要因風格或個人化重複加分。
+- 候選的 planScores 與 preferred_plan 提供 Safe、Balanced、Explore 的排序和輪流配額：每案優先使用相同風格標記的主活動與正餐；Shared 只在營業時段、餐期或順路條件不合時作備援。標記不可凌駕硬性合法性規則。
 - 從活動用途、停留深度、交通負擔與休息節奏提供實際不同的選擇，不是只換 title、summary 或 type。同地點但不同合理停留深度也可以有體驗價值。
-- 候選受限時允許相似及重用高品質地點；不要為差異硬加站、刻意繞路、壓縮有價值的原活動或任意拉長停留。
+- 各方案不可重用其他方案已選地點（指定主要景點除外）；候選不足時保留可行方案並標示不足，不要為差異硬加站、刻意繞路、壓縮有價值的原活動或任意拉長停留。
 
 停留時間分配原則：
 - 依可合理支持的活動用途、使用者需求與整體行程分配時間；main_activity、評分高或填補 Coverage 都不是長停留的充分理由。
@@ -173,6 +178,7 @@ ${earlyMorningNote ? `- 凌晨時段規劃：${earlyMorningNote}` : ''}
 - 交通工具偏好：${displayTransportMode}
 - 限制條件：${tags}
 - 起點：${location}
+${input.featuredPlaceName ? `- 指定主要景點：${input.featuredPlaceName}；所有方案都必須包含此真實地點，其他站點優先安排在它附近。` : ''}
 ${locationWarning ? `- ${locationWarning}` : ''}
 - 正餐偏好：${wantsNoFullMeals ? '使用者勾選不吃正餐，不強制安排正式午餐或晚餐。' : '使用者未勾選不吃正餐，請依行程時間判斷是否安排正式午餐或晚餐。'}
 ${personaContext}
@@ -185,25 +191,28 @@ ${nearbyPlacesContext}
 3. 每 plan 的 transportSegments 長度 = stops.length - 1；fromStopId / toStopId 必須對應相鄰 stop 的 id。
 4. stop.id 僅允許英文、數字、底線、連字號；同一 plan 內不可重複。
 5. 文字長度：title 4-8 字、subtitle 8-18 字、summary 30 字內；皆繁體中文；title 不可塞入多個地名。
-6. stops 不必硬塞所有類型；每個方案至少要有 main_activity。food 只有在行程涵蓋午餐/晚餐且能排進候選營業窗時才安排；ending_or_transition 只在時間足夠且真的適合作為收尾時安排。
+6. 每個方案都要有主要景點：6 小時內至少 1 個、最多 2 個；超過 6 小時至少 2 個、最多 5 個。主要景點可為體驗活動、餐廳（作為景點而非重複主餐）、商圈、百貨、博物館、美術館、展覽、古蹟、山林遊樂區或運動場所；一般咖啡甜點休息站不算主要景點。指定主要景點必須保留。
 7. totalTime 為分鐘、budget 為新台幣元、stop.duration 與 transportSegments.duration 為分鐘。
 8. 若人數 ≥ 5，避開座位少、精緻小巧、不適合團體的店家或活動。
 9. 早餐規則：除非使用者明確要求早餐，否則不要把早餐作為 stop 名稱、主餐或主要餐飲安排。
-10. 午餐開始時間窗為 11:00-13:00（不含 13:00），晚餐為 17:00-19:00（不含 19:00）。只有在實際開始至指定結束之間，能容納至少 45 分鐘且開始落在餐窗內的用餐，才需要該餐；不能僅因一分鐘重疊就要求用餐。
-    - 未勾選「不吃正餐」時，每個必要餐期需有 food stop，開始時間落在該餐窗內且停留至少 45 分鐘；不可僅靠停留跨入餐窗算完成用餐。只需要一餐就只排一餐；候選須符合完整停留的營業時間及 closing buffer。輕食/咖啡也須符合相同時間規則，不要硬塞未開門餐廳。
+10. 午餐開始時間窗為 11:00-13:00（不含 13:00），晚餐為 17:00-19:00（不含 19:00）。只有在實際開始至指定結束之間，能容納至少 60 分鐘且開始落在餐窗內的用餐，才需要該餐；不能僅因一分鐘重疊就要求用餐。
+    - 未勾選「不吃正餐」時，每個必要餐期需有 food stop，開始時間落在該餐窗內且停留至少 60 分鐘；不可僅靠停留跨入餐窗算完成用餐。6 小時內最多安排 1 個主餐，超過 6 小時依涵蓋餐期最多安排 3 個主餐；咖啡與甜點可作為下午或晚間休息站，不計入主餐。候選須符合完整停留的營業時間及 closing buffer。
     - 勾選「不吃正餐」時不排正餐，可改咖啡、甜點、點心或輕食。
     - 正餐與休息用途分開考量；午晚餐優先使用正餐能力較可信且路線合理的候選，咖啡、甜點與小吃仍可保留作休息或特色體驗。${MEAL_SUITABILITY_PROMPT_RULE}
 11. 時間覆蓋率：實際總分鐘數（所有 stop.duration + 所有交通段 duration）必須 >= 上方「最低實際行程長度」；totalTime 也必須等於這個實際總分鐘數。
     - 實際總分鐘數不得超過上方「可安排真實 stop 時長上限」。
     - 可用時間 > 6h 時實際結束不得明顯早於指定結束：8-12h 最多提早 90 分、12-24h 最多提早 180 分；若有「凌晨時段規劃」提示，這條只套用在 06:00 後的有效活動時段，不要求用景點填滿凌晨緩衝。
-    - stops 不設硬性上限；時間越長可安排越多站，避免把單一 stop.duration 拉到不合理長度。4-8h 通常 3-5 站，8-12h 通常 4-6 站，12-16h 通常 5-7 站，16h 以上至少約 6 站，依候選營業窗調整。
+    - stops 不設硬性上限；時間越長可安排越多站，避免把單一 stop.duration 拉到不合理長度。
+    - 站點數依本次可安排時長提供軟性節奏目標：${recommendedStopCountRange.minimum}-${recommendedStopCountRange.maximum} 站；參考分級為 80 分鐘內 1 站、超過 80 分鐘至 4h 2-3 站、超過 4h 至 8h 3-5 站、超過 8h 至 12h 4-6 站、超過 12h 至 16h 5-7 站、超過 16h 6-8 站。只有候選地點、路線、營業時間及剩餘時間都允許時才安排；不足時不可硬湊或繞路。
 12. 不要在 summary 要求使用者自行新增停靠站；回傳結果需是可直接比較的完整路線骨架。
 13. 第一站距離起點必須 ≤ 2 km (若有經緯度座標時為硬性規則)。
 14. 交通效率建議 (軟性規則)：相鄰站點間交通時間建議 ≤ 30 分鐘；整日累積交通時間建議 ≤ 總行程時長的 25%。
-15. 規劃核心：必須以使用者提供的「起點」為地理中心點往外擴張，優先選擇附近的景點，避免跨區過遠。
+15. 規劃核心：未指定主要景點時，以使用者提供的「起點」為地理中心點往外擴張；若有指定，則優先安排指定點周邊的候選。第一站仍須遵守起點附近的距離規則。
 16. 禁止重複：在同一個方案（plan）中，禁止重複安排同一個地點。每個 stop 的名稱與地址必須是唯一的，不可讓使用者在不同時間點回到同一個地方。
-17. 跨方案多樣性：不同方案應盡量提供不同選擇；若候選池有可行替代，避免在不同方案重複使用同一個 placeId，但候選不足時允許重複以保留可用方案。
-18. 節奏品質：避免連續安排 3 個公園/戶外開放空間；非餐飲景點停留通常需至少 40 分鐘，餐飲至少 45 分鐘，不要用 20 分鐘短站湊數；交通時間不應佔總行程過高。
+17. 跨方案地點隔離：每個方案獨立挑選地點；同一個 placeId 不可出現在不同方案。唯一例外是使用者指定的主要景點，該地點必須出現在每個方案；其餘已被其他方案採用的地點一律不可重用，候選不足時應回報方案不可行，不得重複硬湊。
+18. 節奏品質：避免連續安排 3 個公園/戶外開放空間；非餐飲景點停留通常需至少 40 分鐘，主餐約 60 分鐘，咖啡甜點可穿插為休息站；不同餐期可推薦不同餐廳，餐廳類型不受一般景點同類型限制。不要用 20 分鐘短站湊數；交通時間不應佔總行程過高。
+19. 類別多樣性與公園偏好：2 小時行程安排 2-3 個合適地點；時間增加時才依交通與營業時間增加站數。候選充足時，優先混合玩樂體驗、正餐/小吃、商圈/市集、咖啡甜點及文化展覽等不同類別，不要把相似店家連排；不必為了涵蓋分類硬塞不合適地點。飲料店已不屬於可推薦的行程類別；即使其他資料出現飲料店，也不可安排為任何停靠點。使用者未要求公園、步道或戶外活動時，優先選室內體驗、商業場所與餐飲，公園類僅在沒有合理替代時作為備選，且每方案至多一處。
+20. 名稱關鍵字去重：同一方案內，不可安排景點名稱含相同主題關鍵字的地點（例如兩個老街、夜市、農場、溫泉或商圈）；請改選其他關鍵字且路線可行的候選。
 
 JSON 身分範例（只示意本次風格與體驗定位，不是完整回應；所有其餘 required 欄位、stops、transportSegments 等仍須依 schema 與實際候選完整產生，不要照抄範例文字或用固定時長套入行程）：
 ${identityExample}

@@ -82,6 +82,7 @@ import { getTripPlanDisplayLabel, getTripPlanDisplayTitle } from '../utils/tripP
 import WeatherCard from '../components/WeatherCard'
 import { ShareTripButton } from '../components/community/ShareTripButton'
 import { SharedTripDiscussion } from '../components/community/SharedTripDiscussion'
+import { recordSharedTripView } from '../services/community/communityService'
 
 type OrderMode = 'main' | 'rain'
 type SegmentModeOverrides = Partial<Record<OrderMode, Record<string, TransportMode>>>
@@ -164,6 +165,7 @@ export function DetailPage() {
   } = useAnalysisSession()
   const { user } = useAuth()
   const dialog = useDialog()
+  const recordedCommunityViewsRef = useRef(new Set<string>())
   const plans = loadGeneratedPlans()
   const sourcePage = getDetailSource(location.state, location.search)
   const communityShareId = new URLSearchParams(location.search).get('shareId')
@@ -174,6 +176,16 @@ export function DetailPage() {
   const hasLocalDetailPlan = isStoredSource || isCommunityShared
   const detailSource: PlanDetailSource = isCommunityShared ? 'shared' : sourcePage ?? 'generated'
   const detailRecordId = isCommunityShared ? communityShareId : isStoredSource ? getDetailRecordId(location.state, location.search) : null
+  useEffect(() => {
+    if (!communityShareId || !user?.id) return
+    const viewKey = `${user.id}:${communityShareId}`
+    if (recordedCommunityViewsRef.current.has(viewKey)) return
+    recordedCommunityViewsRef.current.add(viewKey)
+    void recordSharedTripView(communityShareId).catch((error: unknown) => {
+      recordedCommunityViewsRef.current.delete(viewKey)
+      console.warn('記錄旅人分享瀏覽失敗:', error)
+    })
+  }, [communityShareId, user?.id])
   const storedDetailPlan = loadPlanForDetail(planId, communityShareId ?? undefined)
   const generatedPlan = plans.find((plan) => plan.id === planId)
   const initialSelectedPlan = hasLocalDetailPlan ? storedDetailPlan : generatedPlan
@@ -1133,7 +1145,7 @@ export function DetailPage() {
 
                   {stop.description ? (
                     <p className="stop-description">{stop.description}</p>
-                  ) : selectedPlan.isDetailComplete ? (
+                  ) : isCommunityShared ? null : selectedPlan.isDetailComplete ? (
                     <p className="stop-description">這個景點暫時沒有補充說明。</p>
                   ) : (
                     <p className="stop-description stop-description-pending">

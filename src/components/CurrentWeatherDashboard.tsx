@@ -136,7 +136,7 @@ export default function CurrentWeatherDashboard({ userId }: CurrentWeatherDashbo
         throw new Error('找不到這個地點，請試試縣市、區域或完整地址。')
       }
       setWeather(null)
-      setLocation({ lat: place.lat, lng: place.lng, name: place.address || place.name || address, city: place.city || '', mode: 'manual' })
+      setLocation({ lat: place.lat, lng: place.lng, name: toWeatherAreaName(place.name || place.address || address, place.city || ''), city: place.city || '', mode: 'manual' })
       setPlaceInput('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '地點搜尋失敗，請稍後再試。')
@@ -191,13 +191,7 @@ export default function CurrentWeatherDashboard({ userId }: CurrentWeatherDashbo
       {location ? (
         <div className="weather-selected-location" aria-live="polite">
           <span>{location.mode === 'current' ? '目前位置' : '設定地點'}</span>
-          <strong>{location.name !== '目前位置'
-            ? location.name
-            : placeLookupStatus === 'loading'
-              ? '正在辨識地點…'
-              : placeLookupStatus === 'failed'
-                ? '無法辨識地點，請搜尋地點'
-                : '等待地點資訊'}</strong>
+          <strong>{getWeatherLocationLabel(location, weather, placeLookupStatus)}</strong>
         </div>
       ) : (
         <p className="current-weather-message">輸入地點，或使用目前位置查看天氣。</p>
@@ -311,7 +305,7 @@ function readSavedLocation(userId: string): WeatherLocation | null {
     return {
       lat: location.lat,
       lng: location.lng,
-      name: location.name || '已儲存地點',
+      name: toWeatherAreaName(location.name || '已設定地點', location.city || ''),
       city: location.city || '',
       mode: location.mode === 'manual' ? 'manual' : 'current',
     }
@@ -337,9 +331,49 @@ async function getWeatherLocationFromDevice(): Promise<WeatherLocation> {
 async function getReverseGeocodedPlace(location: WeatherLocation): Promise<Pick<WeatherLocation, 'name' | 'city'> | null> {
   try {
     const place = await geocodeWeatherLocation({ lat: location.lat, lng: location.lng })
-    const name = place.address || place.name
+    const name = toWeatherAreaName(place.name || place.address || '', place.city || location.city)
     return name ? { name, city: place.city || location.city } : null
   } catch { return null }
+}
+
+function getWeatherLocationLabel(
+  location: WeatherLocation,
+  weather: CurrentWeather | null,
+  lookupStatus: 'idle' | 'loading' | 'failed',
+) {
+  const savedArea = toWeatherAreaName(location.name, location.city)
+  if (savedArea && savedArea !== '目前位置' && savedArea !== '已設定地點') return savedArea
+
+  const observedArea = toWeatherAreaName(`${weather?.countyName ?? ''}${weather?.townName ?? ''}`, '')
+  if (observedArea) return observedArea
+  if (lookupStatus === 'loading') return '正在辨識地點…'
+  if (lookupStatus === 'failed') return '無法辨識地點，請搜尋地點'
+  return location.city ? toWeatherAreaName(location.city, '') : '等待地點資訊'
+}
+
+function toWeatherAreaName(value: string, city: string) {
+  const normalizedValue = normalizeTaiwanAreaText(value)
+  const normalizedCity = normalizeTaiwanAreaText(city).trim()
+  if (!normalizedValue) return ''
+
+  if (normalizedCity) {
+    const cityIndex = normalizedValue.indexOf(normalizedCity)
+    if (cityIndex >= 0) {
+      const suffix = normalizedValue.slice(cityIndex + normalizedCity.length)
+      const township = suffix.match(/^([\u4e00-\u9fff]{1,8}?(?:區|鄉|鎮|市))/)?.[1] ?? ''
+      return `${normalizedCity}${township}`
+    }
+  }
+
+  const cityAndTownship = normalizedValue.match(/([\u4e00-\u9fff]{2,5}[縣市])([\u4e00-\u9fff]{1,8}[區鄉鎮市])/)
+  if (cityAndTownship) return `${cityAndTownship[1]}${cityAndTownship[2]}`
+
+  const cityOnly = normalizedValue.match(/[\u4e00-\u9fff]{2,5}[縣市]/)?.[0]
+  return cityOnly || normalizedCity || ''
+}
+
+function normalizeTaiwanAreaText(value: string) {
+  return value.replace(/台/g, '臺').replace(/[\s,，、]/g, '').trim()
 }
 
 function isSameCurrentLocation(current: WeatherLocation | null, target: WeatherLocation): current is WeatherLocation {

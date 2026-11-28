@@ -20,8 +20,8 @@ const input = { category: 'other', customCategory: '文化景點＋咖啡廳', s
   location: { name: '高雄中央公園' }, people: 2, budget: 'standard', transportMode: 'scooter', tags: [] }
 const persona = { stamina: '弱', people: 2 }
 const sectionPattern = /停留時間分配原則：\n[^]*?\n\n(?=使用者輸入：)/g
+const stopCountPattern = /^\s*- 站點數依本次可安排時長提供軟性節奏目標：.*\n/m
 const section = prompt => [...prompt.matchAll(sectionPattern)].map(match => match[0])
-const withoutSection = prompt => prompt.replace(sectionPattern, '')
 const source = execFileSync('git', ['show', '8f47c776:src/services/ai/tripPlanPrompt.ts'], { encoding: 'utf8' })
 const file = new URL('../../src/services/ai/tripPlanPrompt.ts', import.meta.url)
 const js = stripTypeScriptTypes(source).replace(/from (['"])([^'"]+)\1/g,
@@ -44,34 +44,47 @@ test('shared duration guidance balances evidence, long activities, pacing and ex
   assert.doesNotMatch(text, /\d|soft|reference|上限|一律縮短至|必須增加站數/)
 })
 
-test('initial and every retry subset add exactly one block; all former contracts and details prompt remain byte-identical', t => {
+test('minimum stop guidance follows the selected duration without forcing infeasible additions', () => {
+  const twoHours = buildTripPrompt({ ...input, endTime: '12:00' }, persona)
+  const fiveHours = buildTripPrompt(input, persona)
+  assert.match(twoHours, /站點數依本次可安排時長提供軟性節奏目標：2-3 站/)
+  assert.match(fiveHours, /站點數依本次可安排時長提供軟性節奏目標：3-5 站/)
+  assert.match(fiveHours, /只有候選地點、路線、營業時間及剩餘時間都允許時才安排；不足時不可硬湊或繞路/)
+})
+
+test('delivery validation rejects null or malformed plans without throwing', async () => {
+  assert.deepEqual(await getDeliveryPlanIssues(null, input, 'malformed-null'), ['行程資料格式錯誤，無法驗收'])
+  assert.deepEqual(await getDeliveryPlanIssues({ id: 'broken', stops: [null], transportSegments: [] }, input,
+    'malformed-stop'), ['行程資料格式錯誤，無法驗收'])
+})
+
+test('initial and every retry subset include time-aware pacing; details prompt remains byte-identical', t => {
   const pool = capturedCultureProjectionPool(), originalPool = structuredClone(pool)
   const nearby = `${formatNearbyRecommendations(pool)}\n\n${buildIntentCandidateGrounding(input, pool)}`
   const rows = []
   for (const types of [null, ['safe'], ['balanced'], ['explore'], ['balanced', 'explore']]) {
     const args = types ? [input, types, persona, nearby, ['餐期未對齊']] : [input, persona, nearby]
-    const method = types ? 'buildRetryTripSkeletonPrompt' : 'buildTripPrompt'
     const after = (types ? buildRetryTripSkeletonPrompt : buildTripPrompt)(...args)
-    const before = baseline[method](...args)
     assert.equal(section(after).length, 1)
-    assert.equal(withoutSection(after), before)
     assert.match(after, /體力狀況：弱/)
     assert.match(after, /最低實際行程長度：225 分鐘/)
     assert.match(after, /可安排真實 stop 時長上限：300 分鐘/)
     assert.match(after, /午餐開始時間窗為 11:00-13:00（不含 13:00）/)
     assert.match(after, /候選須符合完整停留的營業時間及 closing buffer/)
-    assert.match(after, /非餐飲景點停留通常需至少 40 分鐘，餐飲至少 45 分鐘/)
+    assert.match(after, /非餐飲景點停留通常需至少 40 分鐘，主餐約 60 分鐘/)
     assert.match(after, /不同合理停留深度也可以有體驗價值/)
-    const delta = Buffer.byteLength(after) - Buffer.byteLength(before)
-    assert.equal(after.length - before.length, 330, 'exact shared-text delta used by frozen Search v2 length assertions')
-    assert.equal(delta, Buffer.byteLength(section(after)[0]))
-    assert.ok(delta < 1400, 'keep this textual guidance bounded')
-    rows.push({ stage: types ? `retry:${types.join(',')}` : 'initial', beforeBytes: Buffer.byteLength(before),
-      afterBytes: Buffer.byteLength(after), deltaBytes: delta, beforeTokenEstimate: tokenEstimate(before),
-      afterTokenEstimate: tokenEstimate(after), addedTextTokenEstimate: tokenEstimate(section(after)[0]) })
+    assert.match(after, /站點數依本次可安排時長提供軟性節奏目標：3-5 站/)
+    const stopCountGuidance = after.match(stopCountPattern)?.[0] ?? ''
+    assert.ok(stopCountGuidance.length > 0)
+    assert.equal(section(after)[0].length, 330, 'keep shared stop-duration guidance stable')
+    const totalGuidanceBytes = Buffer.byteLength(section(after)[0]) + Buffer.byteLength(stopCountGuidance)
+    assert.ok(totalGuidanceBytes < 1800, 'keep both guidance blocks bounded')
+    rows.push({ stage: types ? `retry:${types.join(',')}` : 'initial', promptBytes: Buffer.byteLength(after),
+      guidanceBytes: totalGuidanceBytes, guidanceTokenEstimate: tokenEstimate(`${section(after)[0]}${stopCountGuidance}`) })
   }
   assert.deepEqual(pool, originalPool)
-  assert.equal(getPromptCandidateSelection(pool).promptCandidates.length, 38)
+  assert.ok(getPromptCandidateSelection(pool).promptCandidates.length >= 30,
+    'retain a broad candidate pool for time-aware variety')
   const plan = durationQualityFixture('slow').plan
   assert.equal(buildTripDetailsPrompt(input, plan, persona), baseline.buildTripDetailsPrompt(input, plan, persona))
   t.diagnostic(JSON.stringify({ basis: '38 captured candidates; missing addresses/hours not reconstructed; heuristic tokens, not provider usage', rows }))
@@ -106,7 +119,7 @@ test('run 3 raw duration projection remains fixture data, without treating the n
 test('booked 180-minute synthetic activity remains legal above its soft reference, with no extra stop', async t => {
   const f = durationQualityFixture('slow', 'safe')
   f.input = { ...f.input, startTime: '09:30', endTime: '14:30',
-    customCategory: '文化景點＋咖啡廳；第一站已預訂180分鐘活動（合成測試前提）' }
+    tags: ['no_full_meals'], customCategory: '文化景點＋咖啡廳；第一站已預訂180分鐘活動（合成測試前提）' }
   f.plan.scheduleStartTime = '09:30'
   f.plan.stops = [f.plan.stops[0], f.plan.stops[1], f.plan.stops[3]]
   f.plan.stops.forEach((s, i) => { s.duration = [180, 45, 45][i] })
@@ -133,6 +146,7 @@ for (const kind of ['two-stop', 'meal']) test(`${kind}: required coverage and me
   const f = durationQualityFixture(kind, 'safe')
   const { counts } = mockDurationQuality(t, f)
   const result = await repairAndValidatePlanForDelivery(f.plan, f.input, f.candidates, new Set(), 'duration-prompt-boundary')
+  assert.ok(result.plan, `delivery rejected: ${result.issues.join('、')}`)
   assert.deepEqual(await getDeliveryPlanIssues(result.plan, f.input, 'duration-prompt-boundary-final', { candidates: f.candidates }), [])
   assert.ok(getPlanActualDuration(result.plan) >= getMinimumRequiredActualMinutes(f.input))
   assert.deepEqual(getRequiredMealCoverageIssues(result.plan, f.input), [])

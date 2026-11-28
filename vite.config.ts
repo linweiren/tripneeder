@@ -51,6 +51,8 @@ export default defineConfig(({ mode }) => {
   if (env.MOENV_API_KEY) {
     process.env.MOENV_API_KEY = env.MOENV_API_KEY
   }
+  if (env.TDX_CLIENT_ID) process.env.TDX_CLIENT_ID = env.TDX_CLIENT_ID
+  if (env.TDX_CLIENT_SECRET) process.env.TDX_CLIENT_SECRET = env.TDX_CLIENT_SECRET
   if (env.SUPABASE_SERVICE_ROLE_KEY) process.env.SUPABASE_SERVICE_ROLE_KEY = env.SUPABASE_SERVICE_ROLE_KEY
 
   return {

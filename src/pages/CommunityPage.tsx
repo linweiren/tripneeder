@@ -5,7 +5,6 @@ import { useAuth } from '../contexts/auth'
 import { useDialog } from '../contexts/dialog'
 import {
   loadSharedTrips,
-  recordSharedTripView,
   toggleSharedTripLike,
   unshareTrip,
   type SharedTrip,
@@ -26,7 +25,6 @@ export function CommunityMySharesPage() {
 export function CommunitySharedTripRedirectPage() {
   const { tripId = '' } = useParams()
   const navigate = useNavigate()
-  const { user } = useAuth()
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -38,7 +36,6 @@ export function CommunitySharedTripRedirectPage() {
         const trip = trips[0]
         if (!trip) throw new Error('找不到這份分享，可能已經移除。')
         savePlanForDetail(trip.plan, trip.input, trip.id)
-        if (user && !trip.is_owner) void recordSharedTripView(trip.id).catch(() => undefined)
         const from = trip.is_owner ? 'mine' : 'community'
         navigate(`/plans/${encodeURIComponent(trip.plan.id)}?source=community&shareId=${encodeURIComponent(trip.id)}&from=${from}`, { replace: true })
       })
@@ -46,7 +43,7 @@ export function CommunitySharedTripRedirectPage() {
         if (active) setError(reason instanceof Error ? reason.message : '分享行程載入失敗。')
       })
     return () => { active = false }
-  }, [navigate, tripId, user])
+  }, [navigate, tripId])
 
   return (
     <section className="page community-page">

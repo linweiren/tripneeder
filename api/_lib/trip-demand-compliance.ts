@@ -1,6 +1,6 @@
 import type { Stop, TripInput, TripPlan } from '../../src/types/trip.js'
 import { resolveCandidateRankingContext, resolveVisitRequirements, type VisitRequirement } from './candidate-ranking-context.js'
-import { hasConfirmedCulturalPrimaryPurpose, type NearbyPlaceCandidates, type VerifiedPlaceCandidate } from './google-places.js'
+import { hasConfirmedCulturalPrimaryPurpose, isDrinkShopCandidate, type NearbyPlaceCandidates, type VerifiedPlaceCandidate } from './google-places.js'
 import { getCulturalContentEvidence } from './trip-cultural-content-evidence.js'
 
 type Venue = { name: string; placeId?: string; lat?: number; lng?: number; types?: string[];
@@ -22,27 +22,44 @@ export function isConfirmedCafe(venue: Venue) {
 }
 
 export function isForbiddenVisit(venue: Venue, input: TripInput) {
-  return resolveCandidateRankingContext(input).avoidCoffee && isConfirmedCafe(venue)
+  return (resolveCandidateRankingContext(input).avoidCoffee && isConfirmedCafe(venue)) ||
+    isDrinkShop(venue)
+}
+
+function isDrinkShop(venue: Venue) {
+  return isDrinkShopCandidate({ name: venue.name, types: venue.types })
 }
 
 export function isForbiddenStop(stop: Stop, input: TripInput, candidates?: NearbyPlaceCandidates) {
+  const isRequiredFeaturedPlace = Boolean(stop.placeId && candidates?.featuredPlaceId === stop.placeId)
+  if (isRequiredFeaturedPlace) return isDrinkShop(visitVenue(stop, candidates))
   return isForbiddenVisit(visitVenue(stop, candidates), input) || Boolean(candidates?.allCandidates.some(candidate =>
     candidate.placeId === stop.placeId && isForbiddenVisit(candidate, input)))
 }
 
 export function filterDemandCandidates(candidates: NearbyPlaceCandidates, input: TripInput): NearbyPlaceCandidates {
   if (!resolveCandidateRankingContext(input).avoidCoffee) return candidates
-  const allowed = (candidate: VerifiedPlaceCandidate) => !isConfirmedCafe(candidate)
+  const allowed = (candidate: VerifiedPlaceCandidate) =>
+    candidate.placeId === candidates.featuredPlaceId || !isConfirmedCafe(candidate)
   return { allCandidates: candidates.allCandidates.filter(allowed),
     firstStopCandidates: candidates.firstStopCandidates.filter(allowed),
-    otherCandidates: candidates.otherCandidates.filter(allowed) }
+    otherCandidates: candidates.otherCandidates.filter(allowed),
+    choiceTargetCount: candidates.choiceTargetCount,
+    parksRequested: candidates.parksRequested,
+    featuredPlaceId: candidates.featuredPlaceId }
 }
 
 export function getForbiddenVisitIssues(plan: TripPlan, input: TripInput, candidates?: NearbyPlaceCandidates) {
-  if (!resolveCandidateRankingContext(input).avoidCoffee) return []
-  return [...plan.stops, ...(plan.rainBackup ?? [])]
+  const avoidCoffee = resolveCandidateRankingContext(input).avoidCoffee
+  const stops = [...plan.stops, ...(plan.rainBackup ?? [])]
+  if (!avoidCoffee && !stops.some(stop => isDrinkShop(visitVenue(stop, candidates)))) {
+    return []
+  }
+  return stops
     .filter(stop => isForbiddenStop(stop, input, candidates))
-    .map(stop => `${stop.name} 不符合本次「不要咖啡廳」限制`)
+    .map(stop => isDrinkShop(visitVenue(stop, candidates))
+      ? `${stop.name} 屬於已移除的飲料店類別，不能作為行程停靠點`
+      : `${stop.name} 不符合本次「不要咖啡廳」限制`)
 }
 
 function confirmedCulture(venue: Venue) {

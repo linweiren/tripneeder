@@ -32,7 +32,7 @@ export class ProxyTripPlanner implements AiTripPlanner {
     for (let attempt = 0; attempt < 2; attempt++) {
       try { return await this.generateOnce(request) } catch (error) {
         if (request.signal?.aborted) throw error
-        if (error instanceof GenerationRequestError && [400, 401, 402, 403, 404, 409].includes(error.status)) throw error
+        if (error instanceof GenerationRequestError && [400, 401, 402, 403, 404, 409, 429].includes(error.status)) throw error
         const recovered = await recoverGeneration(request)
         if (recovered) return recovered
         if (attempt === 1) throw error
@@ -53,6 +53,7 @@ export class ProxyTripPlanner implements AiTripPlanner {
       body: JSON.stringify({
         generationId: request.generationId,
         input: request.input,
+        recentPlaceIds: request.recentPlaceIds,
       }),
       signal: request.signal,
     })
@@ -212,7 +213,9 @@ async function recoverGeneration(request: GenerateTripPlansRequest) {
       if (!sameGenerationInput(generation.input, request.input)) throw new Error('生成編號與原始輸入不符，無法沿用已扣點結果。')
       return generation.response
     }
-    if (generation.status === 'failed') throw new Error('這次生成未完成，請使用重試按鈕繼續原生成紀錄。')
+    // A failed snapshot is known not to have charged points. The server claim RPC
+    // can safely take it over again with the same generation ID and input.
+    if (generation.status === 'failed') return null
     if (generation.status === 'running' && generation.retryable) return null
     if (generation.status !== 'running') throw new Error('扣點與生成狀態尚未確認，請稍後重試原生成紀錄。')
     await new Promise<void>((resolve, reject) => {

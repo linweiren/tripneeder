@@ -245,6 +245,8 @@ export class TripCandidateDebugSession implements CandidateSearchDebugSink {
       candidatePool: {
         rawCandidateCount: this.candidatePool.rawCandidateCount,
         usableCandidateCount: this.candidatePool.usableCandidateCount,
+        excludedCandidateCount: Math.max(0, this.candidatePool.rawCandidateCount - this.candidatePool.usableCandidateCount),
+        exclusionReasons: countCandidateExclusionReasons(this.candidatePool.candidates),
         firstStopCandidateCount: this.candidateSets.firstStopCandidates.length,
         otherCandidateCount: this.candidateSets.otherCandidates.length,
         firstStopRejectionBreakdown: countFirstStopRejectionReasons(
@@ -549,11 +551,21 @@ function analyzeDiversity(
     existingControls: {
       aiPromptSoftDiversity: true,
       localCoverageSupplementRotationByPlan: true,
-      crossPlanScorePenalty: false,
+      crossPlanScorePenalty: true,
       crossPlanHardDeduplication: false,
-      finalOverlapDiagnosticOnly: true,
+      finalOverlapDiagnosticOnly: false,
     },
   }
+}
+
+function countCandidateExclusionReasons(candidates: CandidateDebugPlace[]) {
+  const counts: Record<string, number> = {}
+  candidates.forEach((candidate) => {
+    if (!candidate.excluded) return
+    const reason = candidate.exclusionReason || 'unknown'
+    counts[reason] = (counts[reason] ?? 0) + 1
+  })
+  return counts
 }
 
 function analyzePlanTypeConcentration(plan: TripPlan, candidates: CandidateDebugPlace[]) {

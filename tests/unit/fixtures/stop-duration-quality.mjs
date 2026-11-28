@@ -27,7 +27,13 @@ export function durationQualityFixture(kind = 'pressure', style = 'explore') {
   let stops = [museum, cafe, bay, gallery], extra = [], start = '10:00', leg = 4
   if (kind.startsWith('fallback')) extra = [make('river', '愛河', 90, ['natural_feature'], 'open_space')]
   if (kind === 'slow') [museum.duration, cafe.duration, bay.duration, gallery.duration] = [75, 45, 123, 45]
-  if (kind === 'two-stop') { stops = [cafe, bay]; start = '11:00'; leg = 9 }
+  if (kind === 'two-stop') {
+    stops = [cafe, bay]
+    start = '11:00'
+    leg = 9
+    f.input.tags = ['no_full_meals']
+    f.input.customCategory = ''
+  }
   if (kind === 'meal') {
     stops = [make('dome', '光之穹頂', 50, ['tourist_attraction']),
       make('meal', '午餐餐廳', 60, ['restaurant'], 'food'),

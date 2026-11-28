@@ -7,6 +7,7 @@ import {
 } from './trip-planning-rules.js'
 import {
   getDefaultStopDuration,
+  getMinimumStopCountForLongTrip,
   getPlanActualDuration,
   hasOutdoorStopEvidence,
 } from './trip-plan-metrics.js'
@@ -77,6 +78,11 @@ export function getPlanRhythmIssues(plan: TripPlan, input: TripWindowInput) {
 
   if (hasConsecutiveSimilarStops(stops, 'open_space', 3)) {
     issues.push('連續安排過多公園或戶外開放空間')
+  }
+
+  const recommendedMinimumStopCount = getMinimumStopCountForLongTrip(input)
+  if (stops.length < recommendedMinimumStopCount) {
+    issues.push(`站點數低於行程時長建議（目前 ${stops.length} 個，建議至少 ${recommendedMinimumStopCount} 個）`)
   }
 
   if (actualMinutes > 0 && transportMinutes / actualMinutes > 0.35) {

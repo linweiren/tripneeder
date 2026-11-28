@@ -96,6 +96,7 @@ const initialInput: TripInput = {
   budget: undefined,
   people: undefined,
   tags: [],
+  featuredPlaceName: '',
   location: {
     name: '',
   },
@@ -1092,6 +1093,21 @@ export function HomePage() {
                   </div>
                 )}
               </div>
+            </fieldset>
+
+            <fieldset className="form-section">
+              <legend>指定今日主要景點（必須納入）</legend>
+              <label className="field-label">
+                景點、餐廳或店家名稱
+                <input
+                  value={input.featuredPlaceName ?? ''}
+                  maxLength={120}
+                  onChange={(event) => updateInput('featuredPlaceName', event.target.value)}
+                  placeholder="例如：國立故宮博物院、某某餐廳（可留空）"
+                  autoComplete="off"
+                />
+              </label>
+              <p className="field-hint">三種行程都會包含此地點，其他站點會優先安排在附近。</p>
             </fieldset>
 
             <fieldset className="form-section">

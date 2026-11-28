@@ -6,7 +6,7 @@ export const MIN_EARLY_MORNING_ACTIVE_WINDOW_MINUTES = 40 * 2 + 18
 export const TIMELINE_START_GRANULARITY_MINUTES = 10
 export const POST_TIMING_ALIGNMENT_MAX_PASSES = 3
 // The existing minimum food stay, also used to determine whether a meal can fit.
-export const MINIMUM_MEAL_DURATION_MINUTES = 45
+export const MINIMUM_MEAL_DURATION_MINUTES = 60
 export const PLAN_DIVERSITY_ROTATION_STEP = 3
 
 export type TripWindowInput = {
@@ -167,6 +167,9 @@ export function getRequiredMealWindows(input: TripWindowInput): RequiredMealWind
   const tripWindow = getNormalizedTripWindow(input)
   if (!tripWindow) return []
 
+  const durationMinutes = getAllowedTripMinutes(input)
+  const mealLimit = durationMinutes !== null && durationMinutes <= 6 * 60 ? 1 : 3
+
   return mealWindows
     .flatMap((mealWindow) =>
       [0, 24 * 60]
@@ -182,6 +185,7 @@ export function getRequiredMealWindows(input: TripWindowInput): RequiredMealWind
         ),
     )
     .sort((left, right) => left.start - right.start)
+    .slice(0, mealLimit)
 }
 
 function getNormalizedTripWindow(input: TripWindowInput) {

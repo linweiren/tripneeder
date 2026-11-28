@@ -8,6 +8,7 @@ import { loadAnalysisSession, saveAnalysisSession, clearStoredAnalysisSession, i
 import { supabase } from '../services/auth/supabaseClient'
 import { upsertGenerationPreview } from '../services/ai/generationPreview.js'
 import {
+  loadRecentRecords,
   saveRecentGeneratedRecords,
   updateStoredTripRecordById,
   upgradeRecentGeneratedRecord,
@@ -80,6 +81,21 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
       const { accessToken: token, userId } = await getSessionAuth()
       if (!token || !userId) throw new Error('請登入後繼續。')
       if (requestId !== requestIdRef.current) return
+      let recentPlaceIds: string[] = []
+      try {
+        const recentRecords = await loadRecentRecords(userId)
+        const recentIds = new Set<string>()
+        recentRecords.slice(0, 5).forEach((record) => {
+          record.plan.stops?.forEach((stop) => {
+            const placeId = typeof stop.placeId === 'string' ? stop.placeId.trim() : ''
+            if (placeId && placeId.length <= 180) recentIds.add(placeId)
+          })
+        })
+        recentPlaceIds = Array.from(recentIds).slice(0, 80)
+      } catch {
+        // Recent history is a soft ranking hint; history outages must not block generation.
+      }
+      if (requestId !== requestIdRef.current) return
       const generationId = getGenerationId(input, userId, retryId)
       nextSession = { ...nextSession, generationId, userId }
       // Failure to persist must stop BEFORE the paid request.
@@ -88,6 +104,7 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
       const response = await tripPlanner.generateTripPlans({
         generationId,
         input,
+        recentPlaceIds,
         accessToken: token,
         signal: controller.signal,
         onPreview: (preview) => {
