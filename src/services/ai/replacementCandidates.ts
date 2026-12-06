@@ -1,7 +1,11 @@
 import type { Stop, VerifiedPlaceCandidate } from '../../types/trip'
 
 const MAX_REPLACEMENT_DISTANCE_KM = 5
+const MAX_SAME_DISTRICT_PERSONAL_REPLACEMENT_DISTANCE_KM = 10
 const MAX_NEIGHBOR_DISTANCE_KM = 10
+const MAX_REPLACEMENT_CANDIDATES = 10
+const MAX_PERSONAL_REPLACEMENT_CANDIDATES = 6
+const MAX_GENERAL_CANDIDATES_BEFORE_PERSONAL = 2
 
 function distanceKm(a: { lat?: number; lng?: number }, b: { lat?: number; lng?: number }): number | null {
   if (![a.lat, a.lng, b.lat, b.lng].every(v => typeof v === 'number' && Number.isFinite(v))) return null
@@ -21,7 +25,10 @@ export function selectReplacementCandidates(candidates: VerifiedPlaceCandidate[]
     if (!candidate.placeId || usedPlaceIds.has(candidate.placeId) || (candidate.isPersonalPlace && !candidate.isSameDistrictPersonalPlace)) return false
     if (firstStop && !(typeof candidate.distanceKm === 'number' && Number.isFinite(candidate.distanceKm) && candidate.distanceKm <= 2)) return false
     const originDistance = distanceKm(original, candidate)
-    if (originDistance === null || originDistance > MAX_REPLACEMENT_DISTANCE_KM) return false
+    const maxDistance = candidate.isPersonalPlace
+      ? MAX_SAME_DISTRICT_PERSONAL_REPLACEMENT_DISTANCE_KM
+      : MAX_REPLACEMENT_DISTANCE_KM
+    if (originDistance === null || originDistance > maxDistance) return false
     return neighbors.every(neighbor => {
       const distance = distanceKm(neighbor, candidate)
       return distance !== null && distance <= MAX_NEIGHBOR_DISTANCE_KM
@@ -33,7 +40,9 @@ export function selectReplacementCandidates(candidates: VerifiedPlaceCandidate[]
   })
   const available = typed.length ? typed : eligible
   const sorted = [...available].sort((a, b) => distanceKm(original, a)! - distanceKm(original, b)!)
-  const personal = sorted.filter(candidate => candidate.isPersonalPlace).slice(0, 2)
+  const personal = sorted.filter(candidate => candidate.isPersonalPlace).slice(0, MAX_PERSONAL_REPLACEMENT_CANDIDATES)
   const ordinary = sorted.filter(candidate => !candidate.isPersonalPlace)
-  return [...ordinary.slice(0, 5 - personal.length), ...personal]
+  const firstGeneral = ordinary.slice(0, Math.min(MAX_GENERAL_CANDIDATES_BEFORE_PERSONAL, MAX_REPLACEMENT_CANDIDATES - personal.length))
+  const remainingGeneral = ordinary.slice(firstGeneral.length, MAX_REPLACEMENT_CANDIDATES - firstGeneral.length - personal.length)
+  return [...firstGeneral, ...personal, ...remainingGeneral]
 }

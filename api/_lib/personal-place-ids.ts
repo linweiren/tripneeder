@@ -1,4 +1,7 @@
 export const MAX_PERSONAL_PLACES_PER_GENERATION = 12
+// Replacement menus can include more of the user's same-district saved places.
+// This limit is used only by the explicit "replace a stop" candidate endpoint.
+export const MAX_PERSONAL_PLACES_FOR_REPLACEMENT = 36
 // Same limit as user_saved_places. Reading IDs does not call Google Places.
 export const MAX_SAVED_PLACE_IDS = 500
 

@@ -1583,7 +1583,7 @@ function CandidateReplacementMenu({
   return (
     <div className="candidate-menu" role="dialog" aria-label="選擇替換景點">
       <div className="candidate-menu-header">
-        <p>選擇替換地點</p>
+        <p>選擇替換地點・含同區我的地點</p>
         <button type="button" onClick={onClose}>×</button>
       </div>
       <div className="candidate-list">
@@ -1598,6 +1598,7 @@ function CandidateReplacementMenu({
               onClick={() => onSelect(candidate)}
             >
               <strong>{candidate.name}</strong>
+              {candidate.isPersonalPlace ? <small className="candidate-personal-badge">我的地點・同區</small> : null}
               <span>{candidate.address}</span>
               {candidate.rating ? <small>⭐ {candidate.rating}</small> : null}
             </button>

@@ -1,6 +1,6 @@
 import { getNearbyPlaceCandidates, resolveLocation } from './_lib/google-places-replacement.js'
 import { createClient } from '@supabase/supabase-js'
-import { loadUserSavedPlaceIds, type SavedPlaceRowsClient } from './_lib/personal-place-ids.js'
+import { loadUserSavedPlaceIds, MAX_PERSONAL_PLACES_FOR_REPLACEMENT, type SavedPlaceRowsClient } from './_lib/personal-place-ids.js'
 import { handleApiOptions, requireAuthenticatedUser } from './_lib/authenticated-user.js'
 import { consumeApiRateLimit, getRequestClientKey, isFiniteCoordinate, isJsonWithinLimit, isRecord } from './_lib/request-guards.js'
 import type { GenerateTripPlansRequest } from '../src/services/ai/types.js'
@@ -86,6 +86,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const candidates = await getNearbyPlaceCandidates(request, undefined, {
       personalPlaceIds,
+      personalPlaceDetailsLimit: MAX_PERSONAL_PLACES_FOR_REPLACEMENT,
       startPlaceQuery: typeof requestBody.input.location.name === 'string' ? requestBody.input.location.name : undefined,
     })
     res.status(200).json(candidates)

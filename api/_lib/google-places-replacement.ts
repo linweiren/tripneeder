@@ -2,7 +2,7 @@
 import { recordCoverageSearch, type SearchObservation } from './trip-coverage-v2.js'
 import { rankPlacesByDistance } from './personal-place-ranking.js'
 import { groupAttractionPlaces, selectDistinctAttractionCandidates } from './attraction-groups.js'
-import { MAX_PERSONAL_PLACES_PER_GENERATION, MAX_SAVED_PLACE_IDS } from './personal-place-ids.js'
+import { MAX_PERSONAL_PLACES_FOR_REPLACEMENT, MAX_PERSONAL_PLACES_PER_GENERATION, MAX_SAVED_PLACE_IDS } from './personal-place-ids.js'
 import { prioritizePersonalDetails, rememberPersonalPlaceDistrict, taiwanDistrictKey } from './personal-place-district.js'
 
 import https from 'node:https'
@@ -229,6 +229,7 @@ export type CandidateDebugPlace = {
 export type CandidatePersonalizationOptions = {
   preferenceProfile?: PreferenceProfile | null
   personalPlaceIds?: string[]
+  personalPlaceDetailsLimit?: number
   startPlaceQuery?: string
   /** Filled by the server-side Places lookup and carried through candidate filtering. */
   requiredStartPlaceId?: string
@@ -481,9 +482,13 @@ async function getNearbyPlaceCandidatesCore(
 
   try {
     const personalPlaceIds = sanitizePersonalPlaceIds(options.personalPlaceIds)
+    const resolvedDistrict = taiwanDistrictKey(input.location.name) ?? taiwanDistrictKey(options.startPlaceQuery)
+    const coordinateDistrict = !resolvedDistrict && personalPlaceIds.length > 0 && typeof lat === 'number' && typeof lng === 'number'
+      ? taiwanDistrictKey(await resolveLocationNameFromCoordinates(lat, lng) ?? undefined)
+      : undefined
     const savedPlaces = {
       ids: new Set(personalPlaceIds),
-      district: taiwanDistrictKey(input.location.name) ?? taiwanDistrictKey(options.startPlaceQuery),
+      district: resolvedDistrict ?? coordinateDistrict,
     }
     calls.startPlace = options.startPlaceQuery && isSpecificStartPlaceQuery(options.startPlaceQuery) ? 1 : 0
     const [results, requiredStartPlace] = await Promise.all([
@@ -499,7 +504,7 @@ async function getNearbyPlaceCandidatesCore(
     const missingPersonalPlaceIds = prioritizePersonalDetails(
       personalPlaceIds.filter(placeId => !initialPlaceIds.has(placeId) && placeId !== requiredStartPlace?.id),
       savedPlaces.district,
-    ).slice(0, MAX_PERSONAL_PLACES_PER_GENERATION)
+    ).slice(0, getPersonalPlaceDetailsLimit(options))
     calls.personalDetails = missingPersonalPlaceIds.length
     const personalPlaces = await getPersonalGooglePlaces(missingPersonalPlaceIds, lat, lng)
     if (requiredStartPlace) {
@@ -644,6 +649,13 @@ async function getNearbyPlaceCandidatesCore(
       total: calls.initial + calls.gap + calls.firstStop + calls.supplement + calls.personalDetails + calls.startPlace,
       supplementDecision })
   }
+}
+
+function getPersonalPlaceDetailsLimit(options: CandidatePersonalizationOptions) {
+  const requested = options.personalPlaceDetailsLimit
+  const fallback = MAX_PERSONAL_PLACES_PER_GENERATION
+  if (typeof requested !== 'number' || !Number.isFinite(requested)) return fallback
+  return Math.max(0, Math.min(MAX_PERSONAL_PLACES_FOR_REPLACEMENT, Math.floor(requested)))
 }
 
 function buildNearbyCandidatePools(
