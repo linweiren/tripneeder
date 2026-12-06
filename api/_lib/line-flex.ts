@@ -376,7 +376,7 @@ export function buildRainBackupFlexMessage(
 export function buildWelcomeMessage(): messagingApi.TextMessage {
   return {
     type: 'text',
-    text: '您好，我是 TripNeeder 行程助理。\n\n請選擇預計停留時長並分享您的位置，系統將為您規劃 3 套即時行程方案。\n\n請先選擇預計時長：',
+    text: '您好，我是 TripNeeder 行程助理。\n\n請選擇預計停留時長並分享您的位置，系統將為您規劃行程方案。\n\n請先選擇預計時長：',
     quickReply: {
       items: [
         {
@@ -411,8 +411,33 @@ export function buildWelcomeMessage(): messagingApi.TextMessage {
             text: '10小時',
           },
         },
+        {
+          type: 'action',
+          action: { type: 'message', label: '功能選單', text: '功能選單' },
+        },
+        {
+          type: 'action',
+          action: { type: 'message', label: '查詢點數', text: '查詢點數' },
+        },
       ],
     },
+  }
+}
+
+export function buildQuickAccessMessage(baseUrl: string): messagingApi.TextMessage {
+  const base = baseUrl.replace(/\/$/, '')
+  return {
+    type: 'text',
+    text: '想從哪裡開始？請選擇功能。',
+    quickReply: { items: [
+      { type: 'action', action: { type: 'message', label: '開始排行程', text: '開始排行程' } },
+      { type: 'action', action: { type: 'message', label: '查詢點數', text: '查詢點數' } },
+      { type: 'action', action: { type: 'uri', label: '最近行程', uri: `${base}/recent` } },
+      { type: 'action', action: { type: 'uri', label: '我的收藏', uri: `${base}/favorites` } },
+      { type: 'action', action: { type: 'uri', label: '我的地點', uri: `${base}/my-places` } },
+      { type: 'action', action: { type: 'uri', label: '旅人分享', uri: `${base}/community` } },
+      { type: 'action', action: { type: 'uri', label: '天氣資訊', uri: `${base}/` } },
+    ] },
   }
 }
 
@@ -603,7 +628,7 @@ export function buildInsufficientPointsMessage(
           },
           {
             type: 'text',
-            text: '每次產生 3 套 AI 即時行程方案需要 20 點。請前往點數中心查看明細或補充點數後再出發。',
+            text: '每次產生行程方案需要 20 點。請前往點數中心查看明細或補充點數後再出發。',
             size: 'xs',
             color: '#4B5563',
             wrap: true,
@@ -637,6 +662,7 @@ export function buildConfirmCostMessage(
   transportMode: string,
   balance: number,
   confirmPostbackData: string,
+  usedDefaults = false,
 ): messagingApi.TextMessage {
   const hours = Math.round(durationMinutes / 60)
   const transportLabels: Record<string, string> = {
@@ -648,7 +674,7 @@ export function buildConfirmCostMessage(
 
   return {
     type: 'text',
-    text: `已確認規劃條件：\n- 時長：${hours} 小時\n- 交通：${transportText}\n- 目前帳號餘額：${balance} 點\n- 本次規劃預計扣除：20 點\n\n請確認是否開始為您生成行程？`,
+    text: `已確認規劃條件：\n- 時長：${hours} 小時\n- 交通：${transportText}\n- 目前帳號餘額：${balance} 點\n- 本次規劃預計扣除：20 點\n\n${usedDefaults ? '部分選擇未保存或已過期，請先確認或調整下方選項。\n\n' : ''}請確認是否開始為您生成行程？`,
     quickReply: {
       items: [
         ...([120,180,360,600].map(d => ({ type: 'action' as const, action: { type: 'postback' as const, label: d / 60 + ' 小時', data: configureData(confirmPostbackData, 'dur', String(d)) } }))),

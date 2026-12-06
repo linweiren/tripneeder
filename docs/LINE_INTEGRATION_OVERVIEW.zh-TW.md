@@ -13,8 +13,8 @@
 | 使用者看到的畫面 | 現有位置 | 作用 |
 | --- | --- | --- |
 | LINE 聊天室 | LINE 官方帳號對話（不是網站聊天室） | 歡迎訊息、圖文行程卡、快捷回覆、位置分享、費用確認、雨備 |
-| LINE 帳號連接 | 網站 `/line-connect`，由個人偏好頁的 LINE 帳號連接區引導 | 使用既有 Google 帳號登入，明確確認後轉到 LINE 官方帳號連接確認 |
-| 連接狀態／解除 | 個人偏好頁中的 `LineAccountPanel` | 查看是否已連接；使用者可解除 |
+| LINE 帳號連接 | 網站 `/line-connect`，由首頁 LINE 連接卡引導 | 使用既有 Google 帳號登入，明確確認後轉到 LINE 官方帳號連接確認 |
+| 連接狀態／解除 | 首頁中的 `LineAccountPanel` | 查看是否已連接；使用者可解除 |
 | LINE 已完成行程恢復 | 網站 `/line-trip/:generationId` | 登入原綁定帳號後，從已保存快照恢復已付款行程；另可前往最近行程 |
 
 主要實作檔案：
@@ -66,6 +66,8 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 | `LINE_APP_URL` | LINE 連接與行程卡的網站根網址 | 必須是實際部署的 HTTPS origin，不含路徑、query 或 hash |
 | `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY` | server 端 LINE 身分、點數、快照等受控資料操作 | service role key 僅放 server environment，不可放前端或提交到 Git |
 
+短期對話選擇另需套用 `supabase/migrations/022_line_chat_preferences.sql`。此表只保存帳號識別、時長、交通方式與有效期限，不保存訊息內容或位置座標；過期資料不再使用，實體資料仍需定期清理。資料庫不支援時維持原有單一執行個體的暫存退路，確認卡仍顯示實際選項。實際部署前須確認 migration 狀態，勿假設已套用。
+
 另外沿用既有 Supabase Auth 與行程生成服務設定。此程式盤點只能確認變數名稱與程式讀取位置，不能證明 Vercel Production／Preview 已填入正確值，也不能讀取或驗證秘密內容。
 
 部署端還需要 LINE Developers 將 Webhook URL 指向該環境的 `/api/line-webhook` 並啟用 Use webhook；Supabase OAuth Redirect URLs 要包含實際部署域名下的 `/line-connect` 及 `/line-trip/*`。實際 channel、網域、Vercel raw request body、LINE Verify 與真人帳號往返仍須到部署環境確認。完整安全交接紀錄見 [`line-integration-safe-20261112.zh-TW.md`](security/line-integration-safe-20261112.zh-TW.md)。
@@ -75,12 +77,12 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 | 項目 | 程式現況 | 判斷／需注意 |
 | --- | --- | --- |
 | 帳號連接與解除 | 已有網站連接頁、狀態顯示、解除 API；使用 LINE 官方 account link | 程式流程完整；外部 channel 與正式環境需真人驗收 |
-| 聊天規劃 | 文字快捷回覆、位置分享、費用確認、取消 | 主要走固定步驟；缺少完整自由文字意圖辨識與對話狀態恢復介面 |
+| 聊天規劃 | 文字快捷回覆、位置分享、費用確認、取消；時長與交通暫存 15 分鐘 | 資料庫 migration 套用後可跨執行個體讀取；資料庫未更新時仍使用記憶體退路。確認卡可再調整，不依賴暫存作為扣點憑證 |
 | 行程結果 | Flex 圖文卡、三套方案、雨天備案、網站恢復快照 | LINE 卡目前只顯示「天氣請至網站查看即時預報」提示，並未附上實際區域天氣／降雨數值 |
-| 點數 | 顯示餘額／不足提示；生成成功後扣 20 點 | 不足時導向網站點數中心；LINE 尚未提供餘額查詢、交易明細或點數購買流程 |
+| 點數 | 可輸入「查詢點數」；生成成功後扣 20 點 | 不足時導向網站點數中心；LINE 尚未提供交易明細或點數購買流程 |
 | 收藏／我的地點／分享社群 | 網站已有收藏、個人地點、旅人分享等入口 | 沒有發現 LINE 聊天端呼叫這些能力的功能 |
 | 目前天氣與空品 | 網站首頁已有天氣儀表板；行程細節有天氣卡 | LINE 尚未整合目前天氣、短時降雨或空氣品質；行程卡也未顯示即時天氣 |
-| LIFF／Rich Menu | 此專案 source 未發現 LIFF SDK 初始化或 Rich Menu 管理程式 | 可列為後續體驗改進；LINE 官方支援 Rich Menu 與 LIFF，但需另行設定／實作：[Rich Menu](https://developers.line.biz/en/docs/messaging-api/using-rich-menus/)、[LIFF](https://developers.line.biz/en/docs/liff/overview/) |
+| 快捷選單／LIFF | 聊天中輸入「功能選單」顯示快捷回覆；未見 LIFF SDK 或 Rich Menu 管理程式 | 固定底部 Rich Menu 與 LIFF 需另行設定／實作：[Rich Menu](https://developers.line.biz/en/docs/messaging-api/using-rich-menus/)、[LIFF](https://developers.line.biz/en/docs/liff/overview/) |
 | Webhook 重送 | 程式使用 `webhookEventId` 產生穩定生成識別，生成付款流程設計冪等 | LINE 可重送 webhook，且可能改變事件順序；部署 Console 的 redelivery 設定及端到端驗收仍要確認：[Webhook 接收與重送](https://developers.line.biz/en/docs/messaging-api/receiving-messages/) |
 
 **正式上線前的重點驗收：** 真實帳號登入、連接、解除與跨帳號拒絕；LINE Verify／Webhook 原始簽章驗證；一筆成功生成及重送不重複扣點；結果卡可由原帳號恢復；低點數與 LINE API 失敗時的訊息正確；確認 Vercel 同步生成耗時及 webhook redelivery 行為。安全交接文件也明確記錄這些外部人工驗收尚未完成，因此此報告不把它們描述成已在線上驗證。
@@ -92,7 +94,7 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 ### 優先做：LINE 快速入口與狀態查詢
 
 - 設 Rich Menu：開始排行程、查看點數、最近行程、我的收藏、旅人分享、天氣／空品、帳號連接／解除。
-- 新增「查點數」與「最近行程」文字命令／快捷按鈕，回覆簡潔 Flex 卡並連回原網站頁面。
+- 已新增「查詢點數」及「功能選單」快捷回覆；最近行程、收藏、我的地點、旅人分享與天氣先以網站連結開啟。
 - 連接後顯示簡單帳號狀態；未連接時只引導綁定，不洩漏會員資料。
 
 ### 第二階段：讓 LINE 行程卡更有用

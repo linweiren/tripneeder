@@ -59,6 +59,69 @@ test('raw stream is verified without touching the parsed body getter',async t=>{
   Object.defineProperty(req,'body',{get(){assert.fail('Parsed body must not be accessed')}})
   const res=sink();await webhook(req,res);assert.equal(res.code,200)
 })
+for (const text of ['查詢點數', '功能選單']) test(`LINE ${text} works at low balance without charging`,async t=>{
+  config(t)
+  const replies=[]
+  authRpc(t,u=>{
+    assert.ok(u.pathname.endsWith('/get_line_user_profile'))
+    return Response.json({id:owner,points_balance:3})
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text}}])
+  assert.equal(res.code,200)
+  assert.equal(replies.length,1)
+  assert.match(JSON.stringify(replies[0]), text==='查詢點數' ? /3 點/ : /最近行程/)
+})
+test('a fresh LINE worker restores stored choices before showing the cost confirmation',async t=>{
+  config(t)
+  const freshOwner='33333333-3333-4333-8333-333333333333',replies=[]
+  authRpc(t,u=>{
+    if(u.pathname.endsWith('/get_line_user_profile'))return Response.json({id:freshOwner,points_balance:50})
+    assert.ok(u.pathname.endsWith('/get_line_chat_preference'))
+    return Response.json({duration:360,transport:'scooter',duration_at:new Date().toISOString(),transport_at:new Date().toISOString()})
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'location',id:'location',latitude:22.6,longitude:120.3}}])
+  assert.equal(res.code,200)
+  assert.match(JSON.stringify(replies[0]), /6 小時/)
+  assert.match(JSON.stringify(replies[0]), /機車/)
+  const items=replies[0].messages[0].quickReply.items
+  const confirm=items.find(item=>item.action.displayText==='確認扣 20 點開始規劃')
+  const params=new URLSearchParams(confirm.action.data)
+  assert.equal(params.get('dur'),'360')
+  assert.equal(params.get('mode'),'scooter')
+})
+test('missing saved choices are explicitly identified before cost confirmation',async t=>{
+  config(t)
+  const freshOwner='44444444-4444-4444-8444-444444444444',replies=[]
+  authRpc(t,u=>{
+    if(u.pathname.endsWith('/get_line_user_profile'))return Response.json({id:freshOwner,points_balance:50})
+    assert.ok(u.pathname.endsWith('/get_line_chat_preference'))
+    return Response.json(null)
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'location',id:'location',latitude:22.6,longitude:120.3}}])
+  assert.equal(res.code,200)
+  assert.match(replies[0].messages[0].text, /未保存或已過期/)
+  assert.match(replies[0].messages[0].text, /3 小時/)
+})
+test('duration and transport selections are stored without location or messages',async t=>{
+  config(t)
+  const freshOwner='55555555-5555-4555-8555-555555555555',saved=[],replies=[]
+  authRpc(t,(u,init)=>{
+    if(u.pathname.endsWith('/get_line_user_profile'))return Response.json({id:freshOwner,points_balance:50})
+    if(u.pathname.endsWith('/save_line_chat_preference')) { saved.push(JSON.parse(init.body)); return Response.json(true) }
+    if(u.pathname.endsWith('/get_line_chat_preference'))return Response.json(null)
+    throw new Error('unexpected RPC')
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  assert.equal((await deliver([{...event('message'),message:{type:'text',id:'1',text:'6小時'}}])).code,200)
+  assert.equal((await deliver([{...event('message'),message:{type:'text',id:'2',text:'機車'}}])).code,200)
+  assert.equal(saved[0].p_duration,360)
+  assert.equal(saved[1].p_transport,'scooter')
+  assert.ok(saved.every(item=>Object.keys(item).sort().join(',')==='p_duration,p_event_at,p_transport,p_user_id'))
+  assert.match(replies[1].messages[0].text, /6 小時/)
+})
 for(const key of ['LINE_CHANNEL_SECRET','LINE_CHANNEL_ACCESS_TOKEN','LINE_APP_URL','SUPABASE_SERVICE_ROLE_KEY']) test(`missing ${key} fails closed`,async t=>{
   config(t);setEnv(t,key,'')
   t.mock.method(globalThis,'fetch',()=>assert.fail('No side effects'))

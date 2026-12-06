@@ -5903,6 +5903,7 @@
 
 .home-page-layout .home-page {
   width: 100%;
+  flex-direction: column;
 }
 
 .home-weather-sidebar {
@@ -6599,6 +6600,32 @@
 .personal-place-saved-list .personal-place-result.is-selecting { grid-template-columns: 26px 36px minmax(0, 1fr) auto auto; }
 .personal-folder-bulk, .home-required-places { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
 .home-required-place-list { flex-basis: 100%; margin: .2rem 0 0; padding-left: 1.5rem; text-align: left; }
+
+.home-line-panel {
+  margin-top: 18px;
+  padding: 18px 20px;
+  border: 1px solid rgba(91, 117, 98, .18);
+  border-radius: 20px;
+  background: rgba(255, 253, 248, .92);
+  color: #365443;
+  box-shadow: 0 8px 22px rgba(58, 72, 51, .05);
+}
+.home-line-panel-heading { display: flex; align-items: center; gap: 12px; }
+.home-line-panel-heading > div { min-width: 0; flex: 1; }
+.home-line-panel-heading h2 { margin: 0; font-size: 16px; color: #2f4a39; }
+.home-line-panel-heading p, .home-line-panel p { margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: #6f786a; }
+.home-line-panel-icon { display: grid; flex: 0 0 40px; height: 40px; place-items: center; border-radius: 13px; background: #e9f1e8; color: #406b50; }
+.home-line-status { flex-shrink: 0; padding: 4px 9px; border-radius: 99px; background: #f3eee6; color: #7b6b58; font-size: 12px; }
+.home-line-status.is-linked { background: #e6f1e8; color: #406b50; }
+.home-line-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 13px; font-size: 13px; color: #6f786a; }
+.home-line-button { display: inline-flex; align-items: center; justify-content: center; padding: 6px 14px; border: 1px solid #b6c8b8; border-radius: 999px; background: transparent; color: #406b50; font: inherit; text-decoration: none; cursor: pointer; }
+.home-line-button:hover { background: #eff5ed; }
+.home-line-button:focus-visible { outline: 2px solid #406b50; outline-offset: 2px; }
+.home-line-panel .home-line-help { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 480px) {
+  .home-line-panel { padding: 15px; }
+  .home-line-panel-heading { flex-wrap: wrap; }
+}
 .personal-folder-bulk select { max-width: 100%; border: 1px solid #dce5da; border-radius: 12px; padding: .6rem; color: #394a3e; background: #fff; }
 .personal-place-result > a, .personal-place-remove { display: grid; flex: none; width: 34px; height: 34px; place-items: center; border: 0; border-radius: 50%; background: #f0f4ec; color: #58715d; text-decoration: none; cursor: pointer; }
 .personal-place-remove { background: #fbefeb; color: #a26a60; }

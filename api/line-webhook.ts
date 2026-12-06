@@ -4,6 +4,7 @@ import { messagingApi, validateSignature, type webhook } from '@line/bot-sdk'
 import { completeLineBinding, confirmationSignature, getLineProfile, lineConfig, lineGenerationId } from './_lib/line-security.js'
 import { createGenerationStore, isGenerationId, readGeneration } from './_lib/trip-generations.js'
 import { consumeApiRateLimit } from './_lib/request-guards.js'
+import { readLineChatPreference, saveLineChatPreference } from './_lib/line-chat-preferences.js'
 import {
   buildAskLocationMessage,
   buildAskTransportMessage,
@@ -13,6 +14,7 @@ import {
   buildRainBackupFlexMessage,
   buildTripPlansFlexMessage,
   buildWelcomeMessage,
+  buildQuickAccessMessage,
   type TripWeatherSummary,
 } from './_lib/line-flex.js'
 import { generateTripForLine } from './generate-trip.js'
@@ -36,10 +38,6 @@ type VercelResponse = {
 }
 
 const getLineUserProfile = getLineProfile
-
-const userDurationStore = new Map<string, number>()
-const userTransportStore = new Map<string, 'scooter' | 'car' | 'public_transit'>()
-
 
 function getHeader(
   headers?: Record<string, string | string[] | undefined>,
@@ -345,7 +343,11 @@ async function handleEvent(
         )
         await client.pushMessage({
           to: userId,
-          messages: [flexMessage],
+          messages: [
+            ...(result.plans.length < 3 ? [{ type: 'text' as const,
+              text: `這次有 ${result.plans.length} 個方案可安排；可嘗試調整時間或地點，探索更多選擇。` }] : []),
+            flexMessage,
+          ],
         })
       } catch (error) {
         const msg = error instanceof Error ? error.message : '行程生成失敗'
@@ -393,6 +395,17 @@ async function handleEvent(
         return
       }
 
+      if (text === '查詢點數' || text === '我的點數') {
+        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [
+          { type: 'text', text: `目前點數餘額：${profile.points_balance} 點。\n每次行程規劃需 20 點，完成並保存後才會扣點。` },
+        ] })
+        return
+      }
+      if (text === '功能選單' || text === '選單') {
+        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [buildQuickAccessMessage(BASE_URL)] })
+        return
+      }
+
       if (profile.points_balance < 20) {
         if ('replyToken' in event && event.replyToken) {
           await client.replyMessage({
@@ -405,7 +418,7 @@ async function handleEvent(
 
       const detectedDuration = parseDurationMinutes(text)
       if (detectedDuration !== null) {
-        userDurationStore.set(userId, detectedDuration)
+        await saveLineChatPreference(profile.id, { duration: detectedDuration }, event.timestamp)
         if ('replyToken' in event && event.replyToken) {
           await client.replyMessage({
             replyToken: event.replyToken,
@@ -417,8 +430,8 @@ async function handleEvent(
 
       const detectedTransport = parseTransportMode(text)
       if (detectedTransport !== null) {
-        userTransportStore.set(userId, detectedTransport)
-        const duration = userDurationStore.get(userId) || 180
+        await saveLineChatPreference(profile.id, { transport: detectedTransport }, event.timestamp)
+        const duration = (await readLineChatPreference(profile.id)).duration ?? 180
         if ('replyToken' in event && event.replyToken) {
           await client.replyMessage({
             replyToken: event.replyToken,
@@ -459,8 +472,9 @@ async function handleEvent(
         return
       }
 
-      const duration = userDurationStore.get(userId) || 180
-      const transportMode = userTransportStore.get(userId) || 'car'
+      const preference = await readLineChatPreference(profile.id)
+      const duration = preference.duration ?? 180
+      const transportMode = preference.transport ?? 'car'
       const lat = message.latitude
       const lng = message.longitude
 
@@ -472,7 +486,8 @@ async function handleEvent(
         await client.replyMessage({
           replyToken: event.replyToken,
           messages: [
-            buildConfirmCostMessage(duration, transportMode, profile.points_balance, confirmData),
+            buildConfirmCostMessage(duration, transportMode, profile.points_balance, confirmData,
+              preference.duration === undefined || preference.transport === undefined),
           ],
         })
       }
