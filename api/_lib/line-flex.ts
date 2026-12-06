@@ -11,6 +11,96 @@ export type TripWeatherSummary = {
   condition?: string
 }
 
+export type LineTripRecordPreview = {
+  id: string
+  plan: TripPlan
+  createdAt: string
+}
+
+export function buildTripRecordCarouselMessage(
+  records: LineTripRecordPreview[],
+  kind: 'favorite' | 'recent',
+  baseUrl: string,
+): messagingApi.FlexMessage | messagingApi.TextMessage {
+  const isFavorite = kind === 'favorite'
+  const title = isFavorite ? '我的收藏' : '最近生成'
+  const pageUrl = `${baseUrl.replace(/\/$/, '')}/${isFavorite ? 'favorites' : 'recent'}`
+  if (records.length === 0) {
+    return {
+      type: 'text',
+      text: isFavorite ? '目前還沒有收藏的行程。完成規劃後可在行程詳情加入收藏。' : '目前還沒有最近生成的行程。開始規劃後，最新 5 筆會顯示在這裡。',
+      quickReply: { items: [{ type: 'action', action: { type: 'uri', label: `開啟${title}`, uri: pageUrl } }] },
+    }
+  }
+
+  const bubbles: FlexBubble[] = records.slice(0, 5).map((record, index) => {
+    const plan = record.plan
+    const stopNames = (plan.stops ?? []).slice(0, 4).map((stop) => stop.name).filter(Boolean)
+    const date = new Date(record.createdAt)
+    const dateText = Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric' }).format(date)
+    const details = [
+      dateText ? `建立於 ${dateText}` : '',
+      plan.totalTime ? `約 ${Math.round(plan.totalTime / 60 * 10) / 10} 小時` : '',
+      typeof plan.budget === 'number' ? `預算約 $${plan.budget.toLocaleString('zh-TW')}` : '',
+    ].filter(Boolean).join('・')
+    return {
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box', layout: 'vertical', paddingAll: 'lg', backgroundColor: isFavorite ? '#55745B' : '#547A7C',
+        contents: [
+          { type: 'text', text: `${title} ${index + 1}/${Math.min(records.length, 5)}`, color: '#FFFFFF', size: 'xs', weight: 'bold' },
+          { type: 'text', text: plan.title || '未命名行程', color: '#FFFFFF', size: 'lg', weight: 'bold', wrap: true, margin: 'sm', maxLines: 2 },
+        ],
+      },
+      body: {
+        type: 'box', layout: 'vertical', paddingAll: 'lg', spacing: 'md',
+        contents: [
+          { type: 'text', text: plan.summary || plan.subtitle || '為你整理的旅行安排。', size: 'sm', color: '#425347', wrap: true, maxLines: 4 },
+          ...(details ? [{ type: 'text' as const, text: details, size: 'xs' as const, color: '#718074', wrap: true }] : []),
+          { type: 'separator', margin: 'sm' },
+          { type: 'text', text: stopNames.length ? `行程：${stopNames.join(' → ')}` : '開啟網站查看行程細節', size: 'xs', color: '#52645A', wrap: true, maxLines: 4 },
+        ],
+      },
+      footer: {
+        type: 'box', layout: 'vertical', paddingAll: 'md',
+        contents: [{ type: 'button', style: 'primary', color: '#55745B', height: 'sm', action: { type: 'uri', label: `查看${title}`, uri: pageUrl } }],
+      },
+    }
+  })
+  return {
+    type: 'flex',
+    altText: `${title}：最近 ${records.length} 筆行程`,
+    contents: { type: 'carousel', contents: bubbles } as FlexCarousel,
+  }
+}
+
+export function buildPointsBalanceMessage(balance: number, baseUrl: string): messagingApi.FlexMessage {
+  return {
+    type: 'flex',
+    altText: `目前點數 ${balance} 點`,
+    contents: {
+      type: 'bubble', size: 'kilo',
+      header: {
+        type: 'box', layout: 'vertical', backgroundColor: '#55745B', paddingAll: 'lg',
+        contents: [{ type: 'text', text: '點數管理', color: '#FFFFFF', weight: 'bold', size: 'lg' }],
+      },
+      body: {
+        type: 'box', layout: 'vertical', paddingAll: 'xl', spacing: 'md', alignItems: 'center',
+        contents: [
+          { type: 'text', text: '目前可用點數', color: '#718074', size: 'sm' },
+          { type: 'text', text: String(balance), color: '#345541', size: 'xxl', weight: 'bold' },
+          { type: 'text', text: '點', color: '#718074', size: 'sm' },
+        ],
+      },
+      footer: {
+        type: 'box', layout: 'vertical', paddingAll: 'md',
+        contents: [{ type: 'button', style: 'primary', color: '#55745B', height: 'sm', action: { type: 'uri', label: '查看點數明細', uri: `${baseUrl.replace(/\/$/, '')}/points` } }],
+      },
+    },
+  }
+}
+
 const PLAN_THEME_COLORS: Record<string, { headerBg: string; buttonBg: string; label: string }> = {
   safe: {
     headerBg: '#D97706',

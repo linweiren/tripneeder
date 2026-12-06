@@ -10,7 +10,9 @@ import {
   buildConfirmCostMessage,
   buildInsufficientPointsMessage,
   buildNeedLoginMessage,
+  buildPointsBalanceMessage,
   buildRainBackupFlexMessage,
+  buildTripRecordCarouselMessage,
   buildTripPlansFlexMessage,
   buildWelcomeMessage,
   type TripWeatherSummary,
@@ -390,6 +392,41 @@ async function handleEvent(
             messages: getNeedLoginMessages(),
           })
         }
+        return
+      }
+
+      if (['我的收藏', '收藏'].includes(text)) {
+        const { data, error } = await createGenerationStore().from('trip_records')
+          .select('id,plan,created_at').eq('user_id', profile.id).eq('kind', 'favorite')
+          .order('created_at', { ascending: false }).limit(5)
+        if (error) throw new Error('收藏行程讀取失敗')
+        const records = (data ?? []).flatMap((record) => {
+          const plan = record.plan as TripPlan | null
+          return plan && typeof plan.title === 'string' && Array.isArray(plan.stops)
+            ? [{ id: record.id, plan, createdAt: record.created_at }]
+            : []
+        })
+        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [buildTripRecordCarouselMessage(records, 'favorite', BASE_URL)] })
+        return
+      }
+
+      if (['最近生成', '最近行程'].includes(text)) {
+        const { data, error } = await createGenerationStore().from('trip_records')
+          .select('id,plan,created_at').eq('user_id', profile.id).eq('kind', 'recent')
+          .order('created_at', { ascending: false }).limit(5)
+        if (error) throw new Error('最近行程讀取失敗')
+        const records = (data ?? []).flatMap((record) => {
+          const plan = record.plan as TripPlan | null
+          return plan && typeof plan.title === 'string' && Array.isArray(plan.stops)
+            ? [{ id: record.id, plan, createdAt: record.created_at }]
+            : []
+        })
+        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [buildTripRecordCarouselMessage(records, 'recent', BASE_URL)] })
+        return
+      }
+
+      if (['點數管理', '查詢點數', '我的點數'].includes(text)) {
+        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [buildPointsBalanceMessage(profile.points_balance, BASE_URL)] })
         return
       }
 
