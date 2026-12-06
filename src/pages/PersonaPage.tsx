@@ -344,7 +344,8 @@ export function PersonaPage() {
             </div>
           )}
         </div>
-      </form><LineAccountPanel />
+      </form>
+      <LineAccountPanel />
     </div>
   )
 }

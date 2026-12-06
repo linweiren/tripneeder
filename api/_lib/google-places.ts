@@ -1,5 +1,9 @@
 /// <reference types="node" />
 import { recordCoverageSearch, type SearchObservation } from './trip-coverage-v2.js'
+import { rankPlacesByDistance } from './personal-place-ranking.js'
+import { groupAttractionPlaces, selectDistinctAttractionCandidates } from './attraction-groups.js'
+import { MAX_PERSONAL_PLACES_PER_GENERATION, MAX_SAVED_PLACE_IDS } from './personal-place-ids.js'
+import { prioritizePersonalDetails, rememberPersonalPlaceDistrict, taiwanDistrictKey } from './personal-place-district.js'
 
 import https from 'node:https'
 import { observeGoogleEvidenceCall, recordEvidenceCache } from './trip-acceptance-evidence.js'
@@ -115,6 +119,17 @@ interface GooglePlacesResponse {
   places?: GooglePlace[]
 }
 
+export type PersonalLibraryPlace = {
+  placeId: string
+  name: string
+  address: string
+  types: string[]
+  googleMapsUrl: string
+  distanceMeters?: number | null
+  latitude?: number
+  longitude?: number
+}
+
 type GoogleGeocodeResponse = {
   status?: string
   results?: Array<{
@@ -150,6 +165,11 @@ export type VerifiedPlaceCandidate = {
   availabilitySlots?: string[]
   lat?: number
   lng?: number
+  isPersonalPlace?: boolean
+  isSameDistrictPersonalPlace?: boolean
+  isRequiredPersonalPlace?: boolean
+  isRequiredStartPlace?: boolean
+  venueGroupId?: string
 }
 
 type OpeningWindow = {
@@ -177,6 +197,9 @@ export type NearbyPlaceCandidates = {
   firstStopCandidates: VerifiedPlaceCandidate[]
   otherCandidates: VerifiedPlaceCandidate[]
   allCandidates: VerifiedPlaceCandidate[]
+  requiredStartPlaceId?: string
+  requiredStartPlaceName?: string
+  unavailableStartPlaceName?: string
 }
 
 export type CandidatePersonalizationDebug = {
@@ -206,6 +229,12 @@ export type CandidateDebugPlace = {
 
 export type CandidatePersonalizationOptions = {
   preferenceProfile?: PreferenceProfile | null
+  personalPlaceIds?: string[]
+  requiredPersonalPlaceIds?: string[]
+  startPlaceQuery?: string
+  /** Filled by the server-side Places lookup and carried through candidate filtering. */
+  requiredStartPlaceId?: string
+  requiredStartPlaceName?: string
 }
 
 export type CandidateSearchQueryPlanDebug = {
@@ -235,6 +264,7 @@ export type PromptCandidateSelection = {
   foodStops: VerifiedPlaceCandidate[]
   mainStops: VerifiedPlaceCandidate[]
   fallbackStops: VerifiedPlaceCandidate[]
+  personalStops: VerifiedPlaceCandidate[]
   promptCandidates: VerifiedPlaceCandidate[]
 }
 
@@ -332,7 +362,153 @@ export async function getNearbyPlaceCandidates(
   const observations: SearchObservation[] = []
   const pool = await getNearbyPlaceCandidatesCore(request, debugSink, options, observations)
   recordCoverageSearch(pool, observations)
-  return pool
+  if (options.requiredStartPlaceId &&
+    !pool.firstStopCandidates.some(candidate => candidate.placeId === options.requiredStartPlaceId)) {
+    const excludedId = options.requiredStartPlaceId
+    return {
+      ...pool,
+      firstStopCandidates: pool.firstStopCandidates.filter(candidate => candidate.placeId !== excludedId),
+      otherCandidates: pool.otherCandidates.filter(candidate => candidate.placeId !== excludedId),
+      allCandidates: pool.allCandidates.filter(candidate => candidate.placeId !== excludedId),
+      requiredStartPlaceId: undefined,
+      requiredStartPlaceName: undefined,
+      unavailableStartPlaceName: options.requiredStartPlaceName,
+    }
+  }
+  return options.requiredStartPlaceId
+    ? { ...pool, requiredStartPlaceId: options.requiredStartPlaceId,
+        requiredStartPlaceName: options.requiredStartPlaceName }
+    : pool
+}
+
+export async function searchPersonalLibraryPlaces(query: string, origin?: { lat: number; lng: number }): Promise<PersonalLibraryPlace[]> {
+  const cleanQuery = query.trim().slice(0, 160)
+  if (!cleanQuery || !GOOGLE_PLACES_API_KEY) return []
+  const places = await searchPlaces(cleanQuery, {
+    bias: origin,
+    maxResultCount: origin ? 20 : 10,
+    cacheResults: false,
+    rankByDistance: Boolean(origin),
+  })
+  const rankedPlaces = origin
+    ? rankPlacesByDistance(places, { latitude: origin.lat, longitude: origin.lng }, (place) => place.location)
+    : places.map((place, index) => ({ place, index, distanceMeters: null }))
+  const seen = new Set<string>()
+  return rankedPlaces.flatMap(({ place, distanceMeters }) => {
+    const placeId = typeof place.id === 'string' ? place.id.trim() : ''
+    const name = typeof place.displayName?.text === 'string' ? place.displayName.text.trim() : ''
+    if (!placeId || placeId.length > 300 || !name || name.length > 160 || seen.has(placeId)) return []
+    seen.add(placeId)
+    const address = typeof place.formattedAddress === 'string' ? place.formattedAddress.slice(0, 500) : ''
+    rememberPersonalPlaceDistrict(placeId, address)
+    return [{
+      placeId,
+      name,
+      address,
+      types: Array.isArray(place.types) ? place.types.filter((type): type is string => typeof type === 'string').slice(0, 20) : [],
+      googleMapsUrl: buildPersonalPlaceMapsUrl(placeId, address || name),
+      distanceMeters,
+      latitude: place.location?.latitude,
+      longitude: place.location?.longitude,
+    }]
+  }).slice(0, 10)
+}
+
+export async function refreshPersonalLibraryPlaces(placeIds: string[]): Promise<PersonalLibraryPlace[]> {
+  const uniquePlaceIds = [...new Set(placeIds.map((placeId) => placeId.trim()).filter(Boolean))].slice(0, 20)
+  const places: Array<GooglePlace | null> = []
+  for (let index = 0; index < uniquePlaceIds.length; index += 10) {
+    const batch = await Promise.allSettled(uniquePlaceIds.slice(index, index + 10)
+      .map((placeId) => getPlaceById(placeId, { cacheResults: false })))
+    places.push(...batch.map(result => result.status === 'fulfilled' ? result.value : null))
+  }
+  return places.flatMap((place) => {
+    const placeId = typeof place?.id === 'string' ? place.id.trim() : ''
+    const name = typeof place?.displayName?.text === 'string' ? place.displayName.text.trim() : ''
+    if (!place || !placeId || !name || name.length > 160) return []
+    const address = typeof place.formattedAddress === 'string' ? place.formattedAddress.slice(0, 500) : ''
+    rememberPersonalPlaceDistrict(placeId, address)
+    return [{
+      placeId,
+      name,
+      address,
+      types: Array.isArray(place.types) ? place.types.filter((type): type is string => typeof type === 'string').slice(0, 20) : [],
+      googleMapsUrl: buildPersonalPlaceMapsUrl(placeId, address || name),
+      latitude: place.location?.latitude,
+      longitude: place.location?.longitude,
+    }]
+  })
+}
+
+/** Resolve routing coordinates from the displayed venue, not stale saved coordinates. */
+export async function refreshRouteStopCoordinates(stops: Stop[]): Promise<Stop[]> {
+  const verified: Stop[] = []
+  for (let index = 0; index < stops.length; index += 10) {
+    const batch = await Promise.all(stops.slice(index, index + 10).map(async stop => {
+      if (stop.placeId?.trim()) {
+        const place = await getPlaceById(stop.placeId, { cacheResults: false }).catch(() => null)
+        if (!place || place.id !== stop.placeId || !place.displayName?.text ||
+          scorePlaceMatch(stop.name, stop.address ?? '', place) < MIN_PLACE_MATCH_SCORE ||
+          !place.location || !Number.isFinite(place.location.latitude) || !Number.isFinite(place.location.longitude) ||
+          Math.abs(place.location.latitude) > 90 || Math.abs(place.location.longitude) > 180) {
+          throw new Error(`無法確認「${stop.name}」的地點座標，請重新選擇地點後再試。`)
+        }
+        return { ...stop, lat: place.location.latitude, lng: place.location.longitude }
+      }
+      const location = stop.address?.trim() ? await resolveLocation(stop.address) : null
+      if (!location) throw new Error(`無法確認「${stop.name}」的地點座標，請重新選擇地點後再試。`)
+      return { ...stop, lat: location.lat, lng: location.lng }
+    }))
+    verified.push(...batch)
+  }
+  return verified
+}
+
+export type RequiredPlaceAssessment = {
+  placeId: string
+  name: string
+  lat?: number
+  lng?: number
+  reason?: string
+}
+
+/** Fresh provider data is required; saved IDs and browser labels are not proof of availability. */
+export async function assessRequiredPersonalPlaces(placeIds: string[], input: TripInput): Promise<RequiredPlaceAssessment[]> {
+  const results: RequiredPlaceAssessment[] = []
+  const window = buildTripWindow(input)
+  for (let index = 0; index < placeIds.length; index += 10) {
+    const batch = await Promise.allSettled(placeIds.slice(index, index + 10)
+      .map(placeId => getPlaceById(placeId, { cacheResults: false })))
+    batch.forEach((result, offset) => {
+      const placeId = placeIds[index + offset]
+      const place = result.status === 'fulfilled' ? result.value : null
+      const name = place?.displayName?.text?.trim() || `第 ${index + offset + 1} 個地點（名稱無法取得）`
+      const lat = place?.location?.latitude
+      const lng = place?.location?.longitude
+      const position = typeof lat === 'number' && Number.isFinite(lat) && Math.abs(lat) <= 90 &&
+        typeof lng === 'number' && Number.isFinite(lng) && Math.abs(lng) <= 180 ? { lat, lng } : {}
+      let reason: string | undefined
+      if (!place) reason = '無法取得地點資料'
+      else if (!('lat' in position)) reason = '無法確認地點座標'
+      else if (!isOperationalPlace(place)) reason = '地點目前未營業或狀態無法確認'
+      else {
+        const candidate = toVerifiedPlaceCandidate(place)
+        const issue = candidate ? getCandidateExclusionReason(candidate, window) : 'unknown'
+        if (issue === 'unknown_opening_hours') reason = '無法確認營業時間'
+        else if (issue === 'never_open' || issue === 'no_opening_overlap') reason = '所選時段未營業'
+        else if (issue) reason = '所選時段不足以安排停留'
+      }
+      results.push({ placeId, name, ...position, ...(reason ? { reason } : {}) })
+    })
+  }
+  return results
+}
+
+function buildPersonalPlaceMapsUrl(placeId: string, queryText: string) {
+  // Keep the address/name as the required Maps search query and retain the
+  // Place ID for precise matching.
+  const params = new URLSearchParams({ api: '1', query: queryText.trim().slice(0, 500) || placeId, query_place_id: placeId })
+  return `https://www.google.com/maps/search/?${params.toString()}`
 }
 
 async function getNearbyPlaceCandidatesCore(
@@ -352,7 +528,7 @@ async function getNearbyPlaceCandidatesCore(
   const lng = input.location.lng
   const queryPlan = buildCandidateSearchQueryPlan(input, request.persona)
   const queries = queryPlan.queries
-  const calls = { initial: 0, gap: 0, firstStop: 0, supplement: 0 }
+  const calls = { initial: 0, gap: 0, firstStop: 0, supplement: 0, personalDetails: 0, startPlace: 0 }
   const executedQueries = new Set<string>()
   let supplementDecision = 'not_considered'
   const queryKey = (query: string, radius: number) => JSON.stringify([query, lat, lng, radius])
@@ -370,18 +546,39 @@ async function getNearbyPlaceCandidatesCore(
   debugSink?.recordQueryPlan({ phase: 'initial', ...queryPlan })
 
   try {
-    const results = await Promise.all(
-      queries.map(async (textQuery) => {
+    const personalPlaceIds = sanitizePersonalPlaceIds(options.personalPlaceIds)
+    const savedPlaces = {
+      ids: new Set(personalPlaceIds),
+      district: taiwanDistrictKey(input.location.name) ?? taiwanDistrictKey(options.startPlaceQuery),
+    }
+    const requiredIds = sanitizePersonalPlaceIds(options.requiredPersonalPlaceIds)
+    calls.startPlace = options.startPlaceQuery && isSpecificStartPlaceQuery(options.startPlaceQuery) ? 1 : 0
+    const [results, requiredStartPlace] = await Promise.all([
+      Promise.all(queries.map(async (textQuery) => {
         const queryPlaces = await searchCandidates(textQuery, MAIN_CANDIDATE_MAX_DISTANCE_KM * 1000, 'initial')
-        debugSink?.recordQueryResult({
-          phase: 'initial',
-          query: textQuery,
-          rawPlaceCount: queryPlaces.length,
-        })
+        debugSink?.recordQueryResult({ phase: 'initial', query: textQuery, rawPlaceCount: queryPlaces.length })
         return queryPlaces
-      }),
-    )
-    let places = dedupePlaces(results.flat())
+      })),
+      calls.startPlace ? findSpecificStartPlace(options.startPlaceQuery!, { lat: lat!, lng: lng! }) : Promise.resolve(null),
+    ])
+    const initialPlaces = dedupePlaces(results.flat())
+    const initialPlaceIds = new Set(initialPlaces.map(place => place.id))
+    const missingRequired = requiredIds.filter(placeId => !initialPlaceIds.has(placeId) && placeId !== requiredStartPlace?.id)
+    const missingPersonalPlaceIds = [...missingRequired, ...prioritizePersonalDetails(
+      personalPlaceIds.filter(placeId => !requiredIds.includes(placeId) && !initialPlaceIds.has(placeId) && placeId !== requiredStartPlace?.id),
+      savedPlaces.district,
+    ).slice(0, MAX_PERSONAL_PLACES_PER_GENERATION)]
+    calls.personalDetails = missingPersonalPlaceIds.length
+    const personalPlaces = await getPersonalGooglePlaces(missingPersonalPlaceIds, lat, lng, new Set(requiredIds))
+    if (requiredStartPlace) {
+      options.requiredStartPlaceId = requiredStartPlace.id
+      options.requiredStartPlaceName = requiredStartPlace.displayName.text
+    }
+    let places = dedupePlaces([
+      ...initialPlaces,
+      ...personalPlaces,
+      ...(requiredStartPlace ? [requiredStartPlace] : []),
+    ])
 
     if (places.length === 0) {
       supplementDecision = 'empty_baseline'
@@ -389,7 +586,7 @@ async function getNearbyPlaceCandidatesCore(
     }
 
     const tripWindow = buildTripWindow(input)
-    let candidates = prepareCandidates(places, input, tripWindow, lat, lng, debugSink, options)
+    let candidates = prepareCandidates(places, input, tripWindow, lat, lng, debugSink, options, savedPlaces)
     const candidateGaps = getCandidateGaps(candidates, input)
     const gapQueries = buildCandidateGapSearchQueries(input, request.persona, candidateGaps)
 
@@ -419,7 +616,7 @@ async function getNearbyPlaceCandidatesCore(
 
       if (newPlaces.length > 0) {
         places = dedupePlaces([...places, ...newPlaces])
-        candidates = prepareCandidates(places, input, tripWindow, lat, lng, debugSink, options)
+        candidates = prepareCandidates(places, input, tripWindow, lat, lng, debugSink, options, savedPlaces)
       }
     }
 
@@ -452,14 +649,14 @@ async function getNearbyPlaceCandidatesCore(
 
         if (firstStopGapPlaces.length > 0) {
           places = dedupePlaces([...places, ...firstStopGapPlaces])
-          candidates = prepareCandidates(places, input, tripWindow, lat, lng, debugSink, options)
+          candidates = prepareCandidates(places, input, tripWindow, lat, lng, debugSink, options, savedPlaces)
         }
       }
     }
 
     logCandidatePoolSummary(input, candidates, candidateGaps, gapQueries.length)
 
-    const baseline = buildNearbyCandidatePools(candidates, input)
+    const baseline = buildNearbyCandidatePools(candidates, input, options)
     const decision = getCandidateSupplementPlan(baseline, input)
     supplementDecision = decision.reason
     if (!decision.plan) return baseline
@@ -489,8 +686,8 @@ async function getNearbyPlaceCandidatesCore(
       let snapshot: Parameters<CandidateSearchDebugSink['recordCandidatePool']>[0] | undefined
       const proposed = prepareCandidates([...places, ...added], input, tripWindow, lat, lng, {
         recordQueryPlan() {}, recordQueryResult() {}, recordCandidatePool(value) { snapshot = value },
-      }, options)
-      const supplemented = buildNearbyCandidatePools(proposed, input)
+      }, options, savedPlaces)
+      const supplemented = buildNearbyCandidatePools(proposed, input, options)
       if (!isCandidateSupplementImprovement(baseline, supplemented, plan, input)) {
         supplementDecision = 'shortlist_not_improved_or_protected_candidates_lost'
         return baseline
@@ -512,26 +709,146 @@ async function getNearbyPlaceCandidatesCore(
   } finally {
     console.info('[candidate-search-cost]', { ...calls,
       legacyTotal: calls.initial + calls.gap + calls.firstStop,
-      total: calls.initial + calls.gap + calls.firstStop + calls.supplement, supplementDecision })
+      total: calls.initial + calls.gap + calls.firstStop + calls.supplement + calls.personalDetails + calls.startPlace,
+      supplementDecision })
   }
 }
 
-function buildNearbyCandidatePools(candidates: VerifiedPlaceCandidate[], input: TripInput): NearbyPlaceCandidates {
-  const firstStopCandidates = getFirstStopCandidates(candidates, input)
-  const mainCandidates = candidates.filter(
+function buildNearbyCandidatePools(
+  candidates: VerifiedPlaceCandidate[],
+  input: TripInput,
+  options: CandidatePersonalizationOptions = {},
+): NearbyPlaceCandidates {
+  const groupedCandidates = groupAttractionPlaces(candidates)
+  const firstStopCandidates = getFirstStopCandidates(groupedCandidates, input)
+  const mainCandidates = groupedCandidates.filter(
     (candidate) =>
       typeof candidate.distanceKm !== 'number' ||
       candidate.distanceKm <= MAIN_CANDIDATE_MAX_DISTANCE_KM,
   )
-  const backupCandidates = candidates.filter(
+  const backupCandidates = groupedCandidates.filter(
     (candidate) =>
       typeof candidate.distanceKm !== 'number' ||
       candidate.distanceKm <= BACKUP_CANDIDATE_MAX_DISTANCE_KM,
   )
-  const otherCandidates =
-    mainCandidates.length >= MIN_MAIN_CANDIDATES ? mainCandidates : backupCandidates
+  const otherCandidates = mainCandidates.length < MIN_MAIN_CANDIDATES ? backupCandidates :
+    backupCandidates.filter(candidate => candidate.isSameDistrictPersonalPlace ||
+      typeof candidate.distanceKm !== 'number' || candidate.distanceKm <= MAIN_CANDIDATE_MAX_DISTANCE_KM)
+  for (const candidate of groupedCandidates) {
+    if (candidate.isRequiredPersonalPlace && !otherCandidates.some(item => item.placeId === candidate.placeId)) otherCandidates.push(candidate)
+  }
 
-  return { firstStopCandidates, otherCandidates, allCandidates: candidates }
+  return {
+    firstStopCandidates,
+    otherCandidates,
+    allCandidates: groupedCandidates,
+    ...(options.requiredStartPlaceId ? {
+      requiredStartPlaceId: options.requiredStartPlaceId,
+      requiredStartPlaceName: options.requiredStartPlaceName,
+    } : {}),
+  }
+}
+
+function sanitizePersonalPlaceIds(values: unknown) {
+  if (!Array.isArray(values)) return []
+  const seen = new Set<string>()
+  return values.flatMap((value) => {
+    if (typeof value !== 'string' || value.length < 5 || value.length > 300 ||
+      value.trim() !== value || /[\s,()]/.test(value) || hasControlCharacters(value) || seen.has(value)) return []
+    seen.add(value)
+    return [value]
+  }).slice(0, MAX_SAVED_PLACE_IDS)
+}
+
+function hasControlCharacters(value: string) {
+  return [...value].some((character) => {
+    const code = character.charCodeAt(0)
+    return code < 32 || code === 127
+  })
+}
+
+async function getPersonalGooglePlaces(placeIds: string[], lat?: number, lng?: number, requiredIds = new Set<string>()) {
+  if (typeof lat !== 'number' || typeof lng !== 'number' || placeIds.length === 0) return []
+  const results: PromiseSettledResult<GooglePlace | null>[] = []
+  for (let index = 0; index < placeIds.length; index += 10) {
+    results.push(...await Promise.allSettled(
+      placeIds.slice(index, index + 10).map((placeId) => getPlaceById(placeId, { cacheResults: false })),
+    ))
+  }
+  return results.flatMap((result) => {
+    if (result.status !== 'fulfilled' || !result.value?.location || !result.value.id) return []
+    const place = result.value
+    rememberPersonalPlaceDistrict(place.id, place.formattedAddress)
+    const location = place.location
+    if (!location) return []
+    const distanceKm = calculateDistance(lat, lng, location.latitude, location.longitude)
+    return requiredIds.has(place.id) || distanceKm <= BACKUP_CANDIDATE_MAX_DISTANCE_KM ? [place] : []
+  })
+}
+
+const NON_VENUE_START_TYPES = new Set([
+  'street_address', 'route', 'intersection', 'locality', 'sublocality', 'administrative_area_level_1',
+  'administrative_area_level_2', 'administrative_area_level_3', 'country', 'postal_code', 'geocode',
+  'lodging', 'real_estate_agency', 'travel_agency', 'insurance_agency', 'bank', 'post_office',
+])
+const VENUE_START_TYPES = new Set([
+  'restaurant', 'cafe', 'bakery', 'store', 'convenience_store', 'department_store', 'shopping_mall',
+  'market', 'museum', 'art_gallery', 'tourist_attraction', 'amusement_park', 'aquarium', 'zoo',
+  'park', 'historical_landmark', 'place_of_worship', 'stadium', 'movie_theater', 'library',
+  'book_store', 'point_of_interest', 'establishment',
+])
+
+export function isSpecificStartPlaceQuery(query: string) {
+  const value = query.normalize('NFKC').trim()
+  if (value.length < 3 || /附近|周邊|周围|市中心|目前位置|我的位置/.test(value)) return false
+  const hasVenueWord = /(店|餐廳|咖啡|博物館|博物院|美術館|夜市|市場|百貨|園區|遊樂園|水族館|動物園|古蹟|景區|景點|車站|機場|商場|寺|廟|館|亭|塔)/.test(value)
+  if (!hasVenueWord && /(?:縣|市|區|鄉|鎮|村|里)$/.test(value)) return false
+  if (!hasVenueWord && /(?:路|街|大道|巷|弄|段)\s*\d{0,5}\s*(?:號|巷|弄)?$/.test(value)) return false
+  return true
+}
+
+async function findSpecificStartPlace(query: string, origin: { lat: number; lng: number }) {
+  if (!isSpecificStartPlaceQuery(query)) return null
+  try {
+    const places = await searchPlaces(query, {
+      bias: origin,
+      maxResultCount: 8,
+      radiusMeters: FIRST_STOP_MAX_DISTANCE_KM * 1000,
+      cacheResults: false,
+    })
+    const matching = places
+      .filter((place) => isSpecificStartPlaceMatch(query, place, origin))
+      .sort((left, right) => {
+        const scoreDelta = scorePlaceMatch(query, '', right) - scorePlaceMatch(query, '', left)
+        if (scoreDelta) return scoreDelta
+        const leftDistance = calculateDistance(origin.lat, origin.lng,
+          left.location!.latitude, left.location!.longitude)
+        const rightDistance = calculateDistance(origin.lat, origin.lng,
+          right.location!.latitude, right.location!.longitude)
+        return leftDistance - rightDistance
+      })
+    return matching[0] ?? null
+  } catch (error) {
+    console.warn('Specific start place lookup failed; continuing with the resolved origin.', error)
+    return null
+  }
+}
+
+export function isSpecificStartPlaceMatch(
+  query: string,
+  place: Pick<GooglePlace, 'id' | 'displayName' | 'formattedAddress' | 'types' | 'location'>,
+  origin: { lat: number; lng: number },
+) {
+  const location = place.location
+  if (!isSpecificStartPlaceQuery(query) || !place.id || !place.displayName?.text || !location) return false
+  const types = place.types ?? []
+  if (types.some((type) => NON_VENUE_START_TYPES.has(type))) return false
+  if (!types.some((type) => VENUE_START_TYPES.has(type))) return false
+  if (calculateDistance(origin.lat, origin.lng, location.latitude, location.longitude) > FIRST_STOP_MAX_DISTANCE_KM) return false
+  const normalizedQuery = normalizeText(query)
+  const normalizedName = normalizeText(place.displayName.text)
+  const containsSpecificName = normalizedQuery.length >= 4 && normalizedName.includes(normalizedQuery)
+  return containsSpecificName || scorePlaceMatch(query, '', place as GooglePlace) >= 0.72
 }
 
 type SearchSupplementTheme = CandidateRankingContext['themes'][number]
@@ -622,11 +939,22 @@ function prepareCandidates(
   lng?: number,
   debugSink?: CandidateSearchDebugSink,
   options: CandidatePersonalizationOptions = {},
+  savedPlaces?: { ids: Set<string>; district?: string },
 ) {
   const rankingContext = resolveCandidateRankingContext(input)
   const debugCandidates: CandidateDebugPlace[] = []
   const candidates = places.flatMap((place) => {
-    const candidate = toVerifiedPlaceCandidate(place, lat, lng)
+    const baseCandidate = toVerifiedPlaceCandidate(place, lat, lng)
+    const isPersonalPlace = savedPlaces?.ids.has(place.id) ?? false
+    const candidate = baseCandidate ? {
+      ...baseCandidate,
+      isPersonalPlace,
+      isRequiredPersonalPlace: options.requiredPersonalPlaceIds?.includes(place.id) ?? false,
+      ...(isPersonalPlace && savedPlaces?.district && typeof baseCandidate.distanceKm === 'number' &&
+        baseCandidate.distanceKm <= BACKUP_CANDIDATE_MAX_DISTANCE_KM && taiwanDistrictKey(baseCandidate.address) === savedPlaces.district
+        ? { isSameDistrictPersonalPlace: true } : {}),
+      isRequiredStartPlace: place.id === options.requiredStartPlaceId,
+    } : null
     if (!candidate) {
       debugCandidates.push(toExcludedDebugPlace(place, lat, lng))
       return []
@@ -897,6 +1225,10 @@ export function formatNearbyRecommendations(candidates: NearbyPlaceCandidates): 
   const fallbackStops = selection.fallbackStops.map((candidate) => formatCandidateForPrompt(candidate))
 
   const sections: string[] = []
+  const required = candidates.allCandidates.filter(candidate => candidate.isRequiredPersonalPlace)
+  if (required.length) {
+    sections.push(['REQUIRED_PERSONAL_PLACES:', ...required.map(candidate => formatCandidateForPrompt(candidate))].join('\n'))
+  }
   if (nearStops.length > 0) {
     sections.push(
       [`FIRST_STOP_CANDIDATES_WITHIN_${FIRST_STOP_MAX_DISTANCE_KM}KM:`, ...nearStops].join(
@@ -912,9 +1244,17 @@ export function formatNearbyRecommendations(candidates: NearbyPlaceCandidates): 
   } else if (fallbackStops.length > 0) {
     sections.push(['MAIN_ACTIVITY_CANDIDATES:', ...fallbackStops].join('\n'))
   }
+  if (selection.personalStops.length) {
+    sections.push(['PERSONAL_PLACE_CANDIDATES:', ...selection.personalStops.map(candidate => formatCandidateForPrompt(candidate))].join('\n'))
+  }
 
   if (selection.promptCandidates.some(candidate => getCandidateTypesPromptEvidence(candidate.types).length)) {
     sections.push(CANDIDATE_TYPES_PROMPT_GUIDANCE)
+  }
+  if (candidates.requiredStartPlaceId) {
+    const required = candidates.allCandidates.find(candidate => candidate.placeId === candidates.requiredStartPlaceId)
+    const label = required?.name ?? candidates.requiredStartPlaceName ?? candidates.requiredStartPlaceId
+    sections.unshift(`REQUIRED_START_PLACE: placeId="${candidates.requiredStartPlaceId}", name="${label}"; include this exact place once as stops[0] in every plan.`)
   }
   return sections.join('\n\n')
 }
@@ -922,13 +1262,34 @@ export function formatNearbyRecommendations(candidates: NearbyPlaceCandidates): 
 export function getPromptCandidateSelection(
   candidates: NearbyPlaceCandidates,
 ): PromptCandidateSelection {
+  const grouped = groupAttractionPlaces(mergeCandidateLists(candidates))
+  const groupedByPlaceId = new Map(grouped.map((candidate) => [candidate.placeId, candidate]))
+  const withGroups = (items: VerifiedPlaceCandidate[]) => items.map((candidate) =>
+    groupedByPlaceId.get(candidate.placeId) ?? candidate,
+  )
   const usedPlaceIds = new Set<string>()
-  const nearStops = uniqueEligiblePromptCandidates(candidates.firstStopCandidates, usedPlaceIds)
+  const distinctVenueGroups = new Set<string>()
+  const isGeneral = (candidate: VerifiedPlaceCandidate) => !candidate.isPersonalPlace || candidate.isRequiredStartPlace
+  const personalStops = selectDistinctAttractionCandidates(
+    uniqueEligiblePromptCandidates(withGroups(candidates.otherCandidates).filter(candidate =>
+      candidate.isPersonalPlace && candidate.isSameDistrictPersonalPlace && !candidate.isRequiredStartPlace), new Set()),
+  ).slice(0, 12)
+  const generalFirstStops = candidates.firstStopCandidates.filter(isGeneral)
+  const firstStopPool = withGroups(generalFirstStops.length ? generalFirstStops : candidates.firstStopCandidates).sort((left, right) =>
+    Number(Boolean(right.isRequiredStartPlace)) - Number(Boolean(left.isRequiredStartPlace)) ||
+    (right.score ?? 0) - (left.score ?? 0),
+  )
+  const nearStops = selectDistinctAttractionCandidates(
+    uniqueEligiblePromptCandidates(firstStopPool, usedPlaceIds), distinctVenueGroups,
+  )
     .slice(0, PROMPT_NEAR_CANDIDATE_LIMIT)
   addPromptCandidateIds(usedPlaceIds, nearStops)
+  nearStops.forEach((candidate) => {
+    if (candidate.venueGroupId) distinctVenueGroups.add(candidate.venueGroupId)
+  })
 
   const foodPool = uniqueEligiblePromptCandidates(
-    candidates.otherCandidates.filter((candidate) => candidate.role === 'food'),
+    withGroups(candidates.otherCandidates).filter((candidate) => isGeneral(candidate) && candidate.role === 'food'),
     usedPlaceIds,
   )
   const foodStops = selectBucketedPromptCandidates(foodPool, {
@@ -944,12 +1305,13 @@ export function getPromptCandidateSelection(
 
   const selectedBeforeActivities = [...nearStops, ...foodStops]
   const activityPool = uniqueEligiblePromptCandidates(
-    candidates.otherCandidates.filter((candidate) =>
-      ['main_activity', 'open_space', 'shopping'].includes(candidate.role ?? ''),
+    withGroups(candidates.otherCandidates).filter((candidate) =>
+      isGeneral(candidate) && ['main_activity', 'open_space', 'shopping'].includes(candidate.role ?? ''),
     ),
     usedPlaceIds,
   )
-  const mainStops = selectBucketedPromptCandidates(activityPool, {
+  const distinctActivityPool = selectDistinctAttractionCandidates(activityPool, distinctVenueGroups)
+  const mainStops = selectBucketedPromptCandidates(distinctActivityPool, {
     limit: PROMPT_ACTIVITY_CANDIDATE_LIMIT,
     cafeDessertLimit: PROMPT_ACTIVITY_CAFE_DESSERT_LIMIT,
     bucketMinimums: [
@@ -988,23 +1350,24 @@ export function getPromptCandidateSelection(
     ],
   })
   addPromptCandidateIds(usedPlaceIds, mainStops)
+  mainStops.forEach((candidate) => {
+    if (candidate.venueGroupId) distinctVenueGroups.add(candidate.venueGroupId)
+  })
 
-  const fallbackStops =
-    mainStops.length > 0
-      ? []
-      : selectBucketedPromptCandidates(
-          uniqueEligiblePromptCandidates(
-            candidates.otherCandidates.filter(
-              (candidate) => !['food', 'short_visit'].includes(candidate.role ?? ''),
-            ),
-            usedPlaceIds,
-          ),
-          {
-            limit: PROMPT_ACTIVITY_CANDIDATE_LIMIT,
-            cafeDessertLimit: PROMPT_ACTIVITY_CAFE_DESSERT_LIMIT,
-            bucketMinimums: [],
-          },
-        )
+  const fallbackPool = mainStops.length > 0 ? [] : selectDistinctAttractionCandidates(
+    uniqueEligiblePromptCandidates(
+      withGroups(candidates.otherCandidates).filter(
+        (candidate) => isGeneral(candidate) && !['food', 'short_visit'].includes(candidate.role ?? ''),
+      ),
+      usedPlaceIds,
+    ),
+    distinctVenueGroups,
+  )
+  const fallbackStops = mainStops.length > 0 ? [] : selectBucketedPromptCandidates(fallbackPool, {
+    limit: PROMPT_ACTIVITY_CANDIDATE_LIMIT,
+    cafeDessertLimit: PROMPT_ACTIVITY_CAFE_DESSERT_LIMIT,
+    bucketMinimums: [],
+  })
   const activityStops = mainStops.length > 0 ? mainStops : fallbackStops
 
   return {
@@ -1012,8 +1375,19 @@ export function getPromptCandidateSelection(
     foodStops,
     mainStops,
     fallbackStops,
-    promptCandidates: [...nearStops, ...foodStops, ...activityStops],
+    personalStops,
+    promptCandidates: [...new Map([...nearStops, ...foodStops, ...activityStops, ...personalStops,
+      ...withGroups(candidates.allCandidates).filter(candidate => candidate.isRequiredPersonalPlace)]
+      .map(candidate => [candidate.placeId, candidate])).values()],
   }
+}
+
+function mergeCandidateLists(candidates: NearbyPlaceCandidates) {
+  const merged = new Map<string, VerifiedPlaceCandidate>()
+  for (const candidate of [...candidates.allCandidates, ...candidates.firstStopCandidates, ...candidates.otherCandidates]) {
+    if (candidate.placeId && !merged.has(candidate.placeId)) merged.set(candidate.placeId, candidate)
+  }
+  return [...merged.values()]
 }
 
 type PromptBucketMinimum = {
@@ -1562,10 +1936,13 @@ function formatCandidateForPrompt(
       ? `, types="${candidate.types.join(',')}"`
       : ''
   const rainyText = options.rainBackup ? ', indoor=true, rainySuitable=true' : ''
+  const personalText = candidate.isSameDistrictPersonalPlace ? ', savedInUserPersonalPlaces=true, sameDistrictAsOrigin=true' :
+    candidate.isPersonalPlace ? ', savedInUserPersonalPlaces=true' : ''
+  const requiredStartText = candidate.isRequiredStartPlace ? ', requiredFirstStop=true' : ''
   const evidenceTypes = options.rainBackup ? [] : getCandidateTypesPromptEvidence(candidate.types)
   const evidenceText = evidenceTypes.length ? `, placeTypes="${evidenceTypes.join(',')}"` : ''
 
-  return `- name="${candidate.name}", address="${candidate.address}", placeId="${candidate.placeId}"${distanceText}${ratingText}${roleText}${foodSubtypeText}${mealSuitabilityText}${scoreText}${hoursText}${slotsText}${typesText}${rainyText}${evidenceText}`
+  return `- name="${candidate.name}", address="${candidate.address}", placeId="${candidate.placeId}"${distanceText}${ratingText}${roleText}${foodSubtypeText}${mealSuitabilityText}${scoreText}${hoursText}${slotsText}${typesText}${rainyText}${evidenceText}${personalText}${requiredStartText}`
 }
 
 function buildTripWindow(input: TripInput) {
@@ -1803,6 +2180,8 @@ function getFoodSubtypeScore(candidate: VerifiedPlaceCandidate, wantsFoodFirst: 
 }
 
 function compareCandidates(left: VerifiedPlaceCandidate, right: VerifiedPlaceCandidate) {
+  const startPriority = Number(Boolean(right.isRequiredStartPlace)) - Number(Boolean(left.isRequiredStartPlace))
+  if (startPriority) return startPriority
   const scoreDelta = (right.score ?? 0) - (left.score ?? 0)
   if (scoreDelta !== 0) return scoreDelta
 
@@ -2175,6 +2554,7 @@ async function searchPlaces(
     maxResultCount?: number
     radiusMeters?: number
     cacheResults?: boolean
+    rankByDistance?: boolean
     onOutcome?: (status: 'succeeded' | 'failed', count: number, placeIds?: string[]) => void
   } = {},
 ): Promise<GooglePlace[]> {
@@ -2182,28 +2562,34 @@ async function searchPlaces(
 
   let observed = false
   try {
-    const response = await googleFetch(SEARCH_TEXT_URL, {
+    const requestBody = {
+      textQuery,
+      languageCode: 'zh-TW',
+      regionCode: 'TW',
+      maxResultCount: options.maxResultCount ?? 5,
+      ...(options.rankByDistance && options.bias ? { rankPreference: 'DISTANCE' } : {}),
+      locationBias: options.bias
+        ? {
+            circle: {
+              center: { latitude: options.bias.lat, longitude: options.bias.lng },
+              radius: options.radiusMeters ?? MAIN_CANDIDATE_MAX_DISTANCE_KM * 1000,
+            },
+          }
+        : undefined,
+    }
+    const sendSearch = (body: typeof requestBody) => googleFetch(SEARCH_TEXT_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': GOOGLE_PLACES_API_KEY,
         'X-Goog-FieldMask': `places.${PLACES_FIELD_MASK.replaceAll(',', ',places.')}`,
       },
-      body: JSON.stringify({
-        textQuery,
-        languageCode: 'zh-TW',
-        regionCode: 'TW',
-        maxResultCount: options.maxResultCount ?? 5,
-        locationBias: options.bias
-          ? {
-              circle: {
-                center: { latitude: options.bias.lat, longitude: options.bias.lng },
-                radius: options.radiusMeters ?? MAIN_CANDIDATE_MAX_DISTANCE_KM * 1000,
-              },
-            }
-          : undefined,
-      }),
+      body: JSON.stringify(body),
     })
+    let response = await sendSearch(requestBody)
+    if (response.status === 400 && requestBody.rankPreference) {
+      response = await sendSearch({ ...requestBody, rankPreference: undefined })
+    }
 
     if (!response.ok) { observed = true; options.onOutcome?.('failed', 0); return [] }
 
@@ -2221,10 +2607,10 @@ async function searchPlaces(
   }
 }
 
-async function getPlaceById(placeId: string): Promise<GooglePlace | null> {
+async function getPlaceById(placeId: string, options: { cacheResults?: boolean } = {}): Promise<GooglePlace | null> {
   if (!GOOGLE_PLACES_API_KEY || !placeId.trim()) return null
 
-  if (placeDetailsCache.has(placeId)) {
+  if (options.cacheResults !== false && placeDetailsCache.has(placeId)) {
     recordEvidenceCache('places_details')
     return placeDetailsCache.get(placeId) ?? null
   }
@@ -2237,12 +2623,12 @@ async function getPlaceById(placeId: string): Promise<GooglePlace | null> {
   })
 
   if (!response.ok) {
-    placeDetailsCache.set(placeId, null)
+    if (options.cacheResults !== false) placeDetailsCache.set(placeId, null)
     return null
   }
 
   const place = (await response.json()) as GooglePlace
-  placeDetailsCache.set(placeId, place)
+  if (options.cacheResults !== false) placeDetailsCache.set(placeId, place)
   return place
 }
 

@@ -150,6 +150,7 @@ export class TripCandidateDebugSession implements CandidateSearchDebugSink {
       foodStops: [...selection.foodStops],
       mainStops: [...selection.mainStops],
       fallbackStops: [...selection.fallbackStops],
+      personalStops: [...(selection.personalStops ?? [])],
       promptCandidates: [...selection.promptCandidates],
     }
   }

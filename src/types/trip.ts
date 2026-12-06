@@ -52,6 +52,8 @@ export type TripInput = {
   people?: number
   tags: TripTag[]
   location: TripLocation
+  requiredPersonalPlaceIds?: string[]
+  useRequiredPlacesAsOrigin?: boolean
 }
 
 export type Stop = {
@@ -92,6 +94,8 @@ export type VerifiedPlaceCandidate = {
   foodSubtype?: FoodSubtype
   lat?: number
   lng?: number
+  isPersonalPlace?: boolean
+  isSameDistrictPersonalPlace?: boolean
 }
 
 export type NearbyPlaceCandidates = {

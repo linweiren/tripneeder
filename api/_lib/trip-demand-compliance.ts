@@ -26,16 +26,19 @@ export function isForbiddenVisit(venue: Venue, input: TripInput) {
 }
 
 export function isForbiddenStop(stop: Stop, input: TripInput, candidates?: NearbyPlaceCandidates) {
+  if (candidates?.allCandidates.some(candidate => candidate.placeId === stop.placeId && (candidate.isRequiredStartPlace || candidate.isRequiredPersonalPlace))) return false
   return isForbiddenVisit(visitVenue(stop, candidates), input) || Boolean(candidates?.allCandidates.some(candidate =>
     candidate.placeId === stop.placeId && isForbiddenVisit(candidate, input)))
 }
 
 export function filterDemandCandidates(candidates: NearbyPlaceCandidates, input: TripInput): NearbyPlaceCandidates {
   if (!resolveCandidateRankingContext(input).avoidCoffee) return candidates
-  const allowed = (candidate: VerifiedPlaceCandidate) => !isConfirmedCafe(candidate)
+  const allowed = (candidate: VerifiedPlaceCandidate) => candidate.isRequiredStartPlace || candidate.isRequiredPersonalPlace || !isConfirmedCafe(candidate)
   return { allCandidates: candidates.allCandidates.filter(allowed),
     firstStopCandidates: candidates.firstStopCandidates.filter(allowed),
-    otherCandidates: candidates.otherCandidates.filter(allowed) }
+    otherCandidates: candidates.otherCandidates.filter(allowed),
+    requiredStartPlaceId: candidates.requiredStartPlaceId,
+    requiredStartPlaceName: candidates.requiredStartPlaceName }
 }
 
 export function getForbiddenVisitIssues(plan: TripPlan, input: TripInput, candidates?: NearbyPlaceCandidates) {

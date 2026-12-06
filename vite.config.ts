@@ -86,6 +86,11 @@ function localApiPlugin(): Plugin {
         await handleLocalApiRequest(req, res, handler)
       })
 
+      server.middlewares.use('/api/user-places', async (req, res) => {
+        const { default: handler } = await import('./api/user-places')
+        await handleLocalApiRequest(req, res, handler)
+      })
+
       server.middlewares.use('/api/recompute-routes', async (req, res) => {
         const { default: handler } = await import('./api/recompute-routes')
         await handleLocalApiRequest(req, res, handler)

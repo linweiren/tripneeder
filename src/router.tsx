@@ -13,6 +13,7 @@ const CommunitySharedTripRedirectPage = lazy(() => import('./pages/CommunityPage
 const FavoritesPage = lazy(() => import('./pages/FavoritesPage.tsx').then((module) => ({ default: module.FavoritesPage })))
 const HomePage = lazy(() => import('./pages/HomePage.tsx').then((module) => ({ default: module.HomePage })))
 const LoginPage = lazy(() => import('./pages/LoginPage.tsx').then((module) => ({ default: module.LoginPage })))
+const MyPlacesPage = lazy(() => import('./pages/MyPlacesPage.tsx').then((module) => ({ default: module.MyPlacesPage })))
 const PersonaPage = lazy(() => import('./pages/PersonaPage.tsx').then((module) => ({ default: module.PersonaPage })))
 const PointsPage = lazy(() => import('./pages/PointsPage.tsx').then((module) => ({ default: module.PointsPage })))
 const RecentPage = lazy(() => import('./pages/RecentPage.tsx').then((module) => ({ default: module.RecentPage })))
@@ -27,6 +28,7 @@ export const router = createBrowserRouter([
       { path: 'results', element: <ResultsPage /> },
       { path: 'plans/:planId', element: <DetailPage /> },
       { path: 'favorites', element: <FavoritesPage /> },
+      { path: 'my-places', element: <MyPlacesPage /> },
       { path: 'community', element: <CommunityPage /> },
       { path: 'community/mine', element: <CommunityMySharesPage /> },
       { path: 'community/:tripId', element: <CommunitySharedTripRedirectPage /> },
