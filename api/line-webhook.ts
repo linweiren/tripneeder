@@ -4,9 +4,6 @@ import { messagingApi, validateSignature, type webhook } from '@line/bot-sdk'
 import { completeLineBinding, confirmationSignature, getLineProfile, lineConfig, lineGenerationId } from './_lib/line-security.js'
 import { createGenerationStore, isGenerationId, readGeneration } from './_lib/trip-generations.js'
 import { consumeApiRateLimit } from './_lib/request-guards.js'
-import { readLineChatPreference, saveLineChatPreference } from './_lib/line-chat-preferences.js'
-import { buildLineRecordsMessage, loadLineRecords } from './_lib/line-chat-content.js'
-import { loadLineFolder, loadLineFolders, saveLinePlace, searchLinePlaces, showLineFolder, showLineFolders } from './_lib/line-personal.js'
 import {
   buildAskLocationMessage,
   buildAskTransportMessage,
@@ -16,7 +13,6 @@ import {
   buildRainBackupFlexMessage,
   buildTripPlansFlexMessage,
   buildWelcomeMessage,
-  buildQuickAccessMessage,
   type TripWeatherSummary,
 } from './_lib/line-flex.js'
 import { generateTripForLine } from './generate-trip.js'
@@ -40,6 +36,10 @@ type VercelResponse = {
 }
 
 const getLineUserProfile = getLineProfile
+
+const userDurationStore = new Map<string, number>()
+const userTransportStore = new Map<string, 'scooter' | 'car' | 'public_transit'>()
+
 
 function getHeader(
   headers?: Record<string, string | string[] | undefined>,
@@ -258,22 +258,6 @@ async function handleEvent(
     const params = new URLSearchParams(postbackData)
     const action = params.get('action')
 
-    if (action === 'save_personal_place') {
-      const profile = await getLineUserProfile(userId)
-      if (!profile) { await client.replyMessage({ replyToken: event.replyToken, messages: getNeedLoginMessages() }); return }
-      const placeId = params.get('place') ?? ''
-      const at = Number(params.get('at'))
-      const valid = Number.isSafeInteger(at) && at <= Date.now() + 60_000 && Date.now() - at <= 15 * 60_000 &&
-        params.get('sig') === confirmationSignature(userId, profile.id, `place:${placeId}`, String(at))
-      let text = '搜尋結果已過期或帳號已變更，請重新搜尋地點。'
-      if (valid) {
-        try { await saveLinePlace(profile.id, userId, placeId); text = '已加入「我的地點」的未分類清單。' }
-        catch { text = '目前無法加入地點，請稍後再試。' }
-      }
-      await client.replyMessage({ replyToken: event.replyToken, messages: [{ type:'text', text }] })
-      return
-    }
-
     if (action === 'cancel_trip') {
       if ('replyToken' in event && event.replyToken) {
         await client.replyMessage({
@@ -361,11 +345,7 @@ async function handleEvent(
         )
         await client.pushMessage({
           to: userId,
-          messages: [
-            ...(result.plans.length < 3 ? [{ type: 'text' as const,
-              text: `這次有 ${result.plans.length} 個方案可安排；可嘗試調整時間或地點，探索更多選擇。` }] : []),
-            flexMessage,
-          ],
+          messages: [flexMessage],
         })
       } catch (error) {
         const msg = error instanceof Error ? error.message : '行程生成失敗'
@@ -413,58 +393,6 @@ async function handleEvent(
         return
       }
 
-      if (text === '查詢點數' || text === '我的點數') {
-        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [
-          { type: 'text', text: `目前點數餘額：${profile.points_balance} 點。\n每次行程規劃需 20 點，完成並保存後才會扣點。` },
-        ] })
-        return
-      }
-      if (text === '功能選單' || text === '選單') {
-        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [buildQuickAccessMessage(BASE_URL)] })
-        return
-      }
-
-      if (text === '我的地點' || text === '搜尋地點' || text.startsWith('地點清單 ') || text.startsWith('搜尋地點 ')) {
-        let messages: messagingApi.Message[]
-        try {
-          if (text === '我的地點') messages = [showLineFolders(await loadLineFolders(profile.id))]
-          else if (text === '搜尋地點') messages = [{ type:'text', text:'請輸入「搜尋地點 高雄咖啡廳」，再從搜尋結果選擇加入。' }]
-          else if (text.startsWith('搜尋地點 ')) messages = [await searchLinePlaces(text.slice(5), userId, profile.id, event.timestamp)]
-          else {
-            const raw = text.slice(5)
-            const suffix = / 頁碼:(\d{1,3})$/.exec(raw)
-            const name = (suffix ? raw.slice(0, suffix.index) : raw).trim()
-            const page = suffix ? Number(suffix[1]) : 1
-            if (!name || name.length > 30 || page < 1 || page > 84) throw new Error('Invalid page')
-            const result = await loadLineFolder(profile.id, name, page)
-            messages = showLineFolder(name, result.places, page, result.total)
-          }
-          const current = await getLineUserProfile(userId)
-          if (current?.id !== profile.id) messages = [{ type:'text', text:'帳號連接已變更，請重新操作。' }]
-        } catch { messages = [{ type:'text', text:'目前無法讀取或搜尋地點，請稍後再試。' }] }
-        if (event.replyToken) await client.replyMessage({ replyToken:event.replyToken, messages })
-        return
-      }
-      if (text === '最近行程' || text === '我的收藏') {
-        if (event.replyToken) {
-          let reply: messagingApi.Message
-          try {
-            const kind = text === '最近行程' ? 'recent' : 'favorite'
-            const records = await loadLineRecords(profile.id, kind)
-            reply = buildLineRecordsMessage(records, kind, BASE_URL)
-          } catch {
-            reply = { type: 'text', text: '暫時無法讀取行程，請稍後再試。' }
-          }
-          await client.replyMessage({ replyToken: event.replyToken, messages: [reply] })
-        }
-        return
-      }
-      if (text === '個人偏好' || text.startsWith('修改偏好 ') || text.startsWith('偏好 ') ||
-          text === '天氣資訊' || text === '查詢天氣' || /^天氣\s+/.test(text)) {
-        if (event.replyToken) await client.replyMessage({ replyToken: event.replyToken, messages: [{ type:'text', text:'這項功能已從 LINE 移除，請使用功能選單。' }] })
-        return
-      }
-
       if (profile.points_balance < 20) {
         if ('replyToken' in event && event.replyToken) {
           await client.replyMessage({
@@ -477,7 +405,7 @@ async function handleEvent(
 
       const detectedDuration = parseDurationMinutes(text)
       if (detectedDuration !== null) {
-        await saveLineChatPreference(profile.id, { duration: detectedDuration }, event.timestamp)
+        userDurationStore.set(userId, detectedDuration)
         if ('replyToken' in event && event.replyToken) {
           await client.replyMessage({
             replyToken: event.replyToken,
@@ -489,8 +417,8 @@ async function handleEvent(
 
       const detectedTransport = parseTransportMode(text)
       if (detectedTransport !== null) {
-        await saveLineChatPreference(profile.id, { transport: detectedTransport }, event.timestamp)
-        const duration = (await readLineChatPreference(profile.id)).duration ?? 180
+        userTransportStore.set(userId, detectedTransport)
+        const duration = userDurationStore.get(userId) || 180
         if ('replyToken' in event && event.replyToken) {
           await client.replyMessage({
             replyToken: event.replyToken,
@@ -531,9 +459,8 @@ async function handleEvent(
         return
       }
 
-      const preference = await readLineChatPreference(profile.id)
-      const duration = preference.duration ?? 180
-      const transportMode = preference.transport ?? 'car'
+      const duration = userDurationStore.get(userId) || 180
+      const transportMode = userTransportStore.get(userId) || 'car'
       const lat = message.latitude
       const lng = message.longitude
 
@@ -545,8 +472,7 @@ async function handleEvent(
         await client.replyMessage({
           replyToken: event.replyToken,
           messages: [
-            buildConfirmCostMessage(duration, transportMode, profile.points_balance, confirmData,
-              preference.duration === undefined || preference.transport === undefined),
+            buildConfirmCostMessage(duration, transportMode, profile.points_balance, confirmData),
           ],
         })
       }

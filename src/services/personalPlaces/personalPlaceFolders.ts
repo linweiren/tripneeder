@@ -29,7 +29,7 @@ export function filterPersonalFolder(
     const detail = details.get(place.placeId)
     const county = placeCounty(detail?.address ?? '')
     if (options.county && county !== options.county) return []
-    if (keyword && !normalize(detail?.address ?? '').includes(keyword)) return []
+    if (keyword && ![detail?.name ?? '', detail?.address ?? ''].some(value => normalize(value).includes(keyword))) return []
     let distanceMeters: number | null = null
     if (options.origin && detail && typeof detail.latitude === 'number' && typeof detail.longitude === 'number') {
       distanceMeters = distanceBetweenCoordinates(options.origin, {

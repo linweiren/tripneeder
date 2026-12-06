@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Link2, MessageCircle, ShieldCheck } from 'lucide-react'
 import { useAuth } from '../contexts/auth'
 import { supabase } from '../services/auth/supabaseClient'
 import { initializeUserProfile } from '../services/points/pointsService'
@@ -34,32 +33,16 @@ export function LineConnectPage() {
     finally { setBusy(false) }
   }
 
-  return <section className="line-connect-page" aria-labelledby="line-connect-title">
-    <div className="line-connect-card">
-      <div className="line-connect-icon" aria-hidden="true"><MessageCircle size={28} strokeWidth={1.7} /><span><Link2 size={14} /></span></div>
-      <p className="line-connect-eyebrow">TRIPNEEDER × LINE</p>
-      <h1 id="line-connect-title">連接 LINE 帳號</h1>
-      <p className="line-connect-intro">把旅程帶進聊天室，隨時開始下一趟探索。</p>
-
-      <div className="line-connect-details">
-        <div className="line-connect-detail-icon" aria-hidden="true"><ShieldCheck size={20} /></div>
-        <div>
-          <h2>使用同一個 TripNeeder 帳號</h2>
-          <p>連接後，LINE 行程會使用此帳號的點數，並保存至同一帳號。</p>
-        </div>
-      </div>
-
-      <div className="line-connect-instructions">
-        {user ? <p>目前登入：<strong>{user.email}</strong></p> : <p>請先使用原有的 TripNeeder 帳號登入。</p>}
-        <p>接著將前往 LINE 官方確認頁，請使用發起連接的同一個 LINE 帳號。</p>
-      </div>
-
-      {!valid ? <p className="line-connect-alert" role="alert">連結資料不完整，請回到 LINE 取得新連結。</p> : null}
-      {error ? <p className="line-connect-alert" role="alert">{error}</p> : null}
-      <button className="line-connect-primary" type="button" disabled={!valid || busy || isAuthLoading} onClick={() => void connect()}>
-        <span>{busy ? '處理中…' : user ? '確認連接並前往 LINE' : '使用 Google 登入'}</span><ArrowRight size={18} aria-hidden="true" />
-      </button>
-      <Link className="line-connect-back" to="/"><ArrowLeft size={16} aria-hidden="true" />取消並返回首頁</Link>
-    </div>
+  return <section className="empty-record-panel">
+    <h1>連接 LINE 帳號</h1>
+    <p>連接後，LINE 行程將使用此 TripNeeder 帳號的點數，並保存至同一帳號。</p>
+    {user ? <p>目前帳號：{user.email}</p> : <p>請先使用原有帳號登入，再確認連接。</p>}
+    <p>接著會開啟 LINE 官方確認頁。請使用發起連接的同一個 LINE 帳號。</p>
+    {!valid ? <p role="alert">連結資料不完整，請回到 LINE 取得新連結。</p> : null}
+    {error ? <p role="alert">{error}</p> : null}
+    <button className="primary-button" disabled={!valid || busy || isAuthLoading} onClick={() => void connect()}>
+      {busy ? '處理中…' : user ? '確認連接並前往 LINE' : '使用 Google 登入'}
+    </button>
+    <p><Link to="/">取消並返回首頁</Link></p>
   </section>
 }

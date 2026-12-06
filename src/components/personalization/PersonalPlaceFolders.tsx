@@ -321,7 +321,7 @@ export function PersonalPlaceFolders({ userId, savedPlaces, details, isLoading, 
               <label>距離<select value={activeDistance} disabled={locating} onChange={event => void selectDistance(event.target.value)}>
                 <option value="">不限距離</option><option value="nearest">由近到遠</option><option value="1">1 公里內</option><option value="5">5 公里內</option><option value="10">10 公里內</option><option value="25">25 公里內</option><option value="50">50 公里內</option>
               </select></label>
-              <label>地區關鍵字<input value={keyword} onChange={event => setKeyword(event.target.value)} maxLength={80} placeholder="例如：左營" /></label>
+              <label>地點關鍵字<input value={keyword} onChange={event => setKeyword(event.target.value)} maxLength={80} placeholder="例如：左營、咖啡廳、蓮池潭" /></label>
             </div>
             {originText && activeDistance ? <p className="personal-place-help">距離基準：{originText}（直線距離）</p> : null}
             {isRefreshing ? <p className="personal-place-help" role="status">正在載入地點資料…</p> : null}
