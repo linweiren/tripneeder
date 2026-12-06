@@ -28,7 +28,7 @@ const rows = [
   { type: 'message', text: '查詢點數', label: '查詢點數' },
   { type: 'message', text: '最近行程', label: '最近行程' },
   { type: 'message', text: '我的收藏', label: '我的收藏' },
-  { route: '/my-places', label: '我的地點' },
+  { route: '/persona', label: '旅遊偏好' },
   { route: '/community', label: '旅人分享' },
 ]
 const body = {
@@ -69,6 +69,7 @@ if (image.length > 1024 * 1024) throw new Error('Menu image exceeds LINE’s 1 M
 const bot = await api('https://api.line.me/v2/bot/info')
 if (!bot?.displayName || !bot?.userId) throw new Error('Could not identify the LINE Official Account for this token')
 console.log(`Target Official Account: ${bot.displayName} (${bot.basicId ?? 'no basic ID'})`)
+if (bot.basicId !== '@194idhmj') throw new Error('LINE token does not belong to TripNeeder Official Account (@194idhmj)')
 
 let oldMenuId = null
 try {
