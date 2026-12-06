@@ -112,6 +112,7 @@ export function LineConnectionStatus() {
       <button
         className={`line-connection-status${current?.linked ? ' is-linked' : ''}`}
         type="button"
+        aria-label={current?.linked ? 'LINE 已連接，開啟帳號管理' : 'LINE 帳號管理'}
         aria-expanded={open}
         aria-controls="line-connection-popover"
         onClick={() => setOpen(value => !value)}
