@@ -79,7 +79,7 @@ import { useDialog, type DialogContextValue } from '../contexts/dialog'
 import * as pointsService from '../services/points/pointsService'
 import { compareTripPlanStyles } from '../services/ai/tripPlanIdentity'
 import { getTripPlanDisplayLabel, getTripPlanDisplayTitle } from '../utils/tripPlanDisplay'
-import { replaceStopForRouting } from '../services/ai/replaceStopRoutes'
+import { selectReplacementCandidates } from '../services/ai/replacementCandidates'
 import WeatherCard from '../components/WeatherCard'
 import { ShareTripButton } from '../components/community/ShareTripButton'
 import { SharedTripDiscussion } from '../components/community/SharedTripDiscussion'
@@ -311,7 +311,7 @@ export function DetailPage() {
       setIsEditing(true)
       try {
         const pool = await getReplacementCandidates(lastInput)
-        setCandidates([...new Map([...(pool.firstStopCandidates ?? []), ...(pool.otherCandidates ?? [])]
+        setCandidates([...new Map([...(pool.firstStopCandidates ?? []), ...(pool.otherCandidates ?? []), ...(pool.allCandidates ?? [])]
           .map(candidate => [candidate.placeId, candidate])).values()])
       } catch (error) {
         void dialog.alert({
@@ -329,48 +329,48 @@ export function DetailPage() {
 
     setIsEditing(true)
     try {
-      const currentStops = visibleStops.map((stop, index) => ({ ...stop, id: getStopId(stop, index) }))
-      const nextStops = replaceStopForRouting(currentStops, stopId, candidate)
-      const { stops: verifiedStops, transportSegments: nextSegments, totalTime, routesFailed } = await recomputeTripRoutes(
+      const nextStops = baseStops.map((s, i) => {
+        if (getStopId(s, i) === stopId) {
+          return {
+            ...s,
+            name: candidate.name,
+            address: candidate.address,
+            placeId: candidate.placeId,
+            googleMapsUrl: candidate.googleMapsUrl,
+            lat: candidate.lat,
+            lng: candidate.lng,
+            googleTypes: candidate.types,
+            candidateRole: candidate.role,
+            foodSubtype: candidate.foodSubtype,
+          }
+        }
+        return s
+      })
+
+      const replacedIndex = nextStops.findIndex((stop, index) => getStopId(stop, index) === stopId)
+      const nextSegments = buildEstimatedSegmentsAfterReplacement(
         nextStops,
+        baseStops,
+        rawTransportSegments,
         activeTransportMode,
-        visibleTransportSegmentsWithOverrides,
-        true,
+        replacedIndex,
       )
-      if (!Array.isArray(verifiedStops) || verifiedStops.length !== nextStops.length ||
-        verifiedStops.some((stop, index) => stop.id !== nextStops[index].id)) {
-        throw new Error('無法確認更新後的地點座標，請重新啟動服務後再試。')
-      }
 
       const updatedPlan: TripPlan = {
         ...selectedPlan,
-        [isRainMode ? 'rainBackup' : 'stops']: verifiedStops,
+        [isRainMode ? 'rainBackup' : 'stops']: nextStops,
         [isRainMode ? 'rainTransportSegments' : 'transportSegments']: nextSegments,
         ...(isRainMode
           ? {}
           : {
-              transportMode: getFirstSegmentMode(nextSegments) ?? activeTransportMode,
-              totalTime,
+              totalTime: getStopsAndSegmentsDuration(nextStops, nextSegments),
             }),
       }
 
       setSelectedPlan(updatedPlan)
       persistSelectedPlanLocally(updatedPlan)
       await persistPlanUpdate(selectedPlan, updatedPlan)
-      setStopOrders((current) => ({ ...current, [orderMode]: [] }))
-      setSegmentModeOverrides((current) => ({ ...current, [orderMode]: {} }))
-      setTransportModeOverrides((current) => {
-        const next = { ...current }
-        delete next[orderMode]
-        return next
-      })
       setReplacingStopId(null)
-      if (routesFailed) {
-        void dialog.alert({
-          title: '部分交通為估算',
-          message: '部分路段暫時無法取得 Google 路線，已依確認的地點座標估算時間。',
-        })
-      }
     } catch (error) {
       void dialog.alert({
         title: '替換失敗',
@@ -1241,7 +1241,8 @@ export function DetailPage() {
                       {replacingStopId === getStopId(stop, index) ? (
                         <CandidateReplacementMenu
                           candidates={candidates}
-                          stopType={stop.type}
+                          stops={visibleStops}
+                          stopIndex={index}
                           isFirstStop={!isRainMode && index === 0}
                           usedPlaceIds={new Set(baseStops.map(s => s.placeId).filter(Boolean) as string[])}
                           onSelect={(candidate) => void handleReplaceStop(getStopId(stop, index), candidate)}
@@ -1560,39 +1561,24 @@ function TransportModeMenu({
 
 function CandidateReplacementMenu({
   candidates,
-  stopType,
+  stops,
+  stopIndex,
   isFirstStop,
   usedPlaceIds,
   onSelect,
   onClose,
 }: {
   candidates: VerifiedPlaceCandidate[]
-  stopType: StopType
+  stops: Stop[]
+  stopIndex: number
   isFirstStop: boolean
   usedPlaceIds: Set<string>
   onSelect: (candidate: VerifiedPlaceCandidate) => void
   onClose: () => void
 }) {
   const filtered = useMemo(() => {
-    // 同類型優先，避開已使用的 placeId
-    const eligible = candidates.filter(c =>
-      (!c.isPersonalPlace || c.isSameDistrictPersonalPlace) &&
-      (!isFirstStop || typeof c.distanceKm === 'number' && c.distanceKm <= 2))
-    const typedCandidates = eligible.filter((c) => {
-      if (usedPlaceIds.has(c.placeId)) return false
-      
-      const types = c.types ?? []
-      if (stopType === 'food') {
-        return types.some((t: string) => ['restaurant', 'cafe', 'bakery', 'meal_takeaway', 'food'].includes(t))
-      }
-      return !types.some((t: string) => ['restaurant', 'cafe', 'bakery', 'meal_takeaway'].includes(t))
-    })
-
-    const available = typedCandidates.length > 0 ? typedCandidates : eligible.filter(c => !usedPlaceIds.has(c.placeId))
-    const saved = available.filter(c => c.isPersonalPlace && c.isSameDistrictPersonalPlace).slice(0, 2)
-    const general = available.filter(c => !saved.includes(c))
-    return [...general.slice(0, 5 - saved.length), ...saved]
-  }, [candidates, stopType, isFirstStop, usedPlaceIds])
+    return selectReplacementCandidates(candidates, stops, stopIndex, usedPlaceIds, isFirstStop)
+  }, [candidates, stops, stopIndex, isFirstStop, usedPlaceIds])
 
   return (
     <div className="candidate-menu" role="dialog" aria-label="選擇替換景點">
@@ -1776,6 +1762,28 @@ function getTransportSegments(
     originalStops,
     baseSegments,
     fallbackMode,
+  )
+}
+
+function buildEstimatedSegmentsAfterReplacement(
+  nextStops: Stop[],
+  originalStops: Stop[],
+  rawSegments: unknown,
+  fallbackMode: TransportMode,
+  replacedIndex: number,
+) {
+  const nextSegments = getTransportSegments(rawSegments, nextStops, originalStops, fallbackMode)
+
+  return nextSegments.map((segment, index) => {
+    const touchesReplacedStop = index === replacedIndex - 1 || index === replacedIndex
+    return touchesReplacedStop ? markEstimatedSegment(segment) : segment
+  })
+}
+
+function getStopsAndSegmentsDuration(stops: Stop[], segments: TransportSegment[]) {
+  return (
+    stops.reduce((total, stop) => total + stop.duration, 0) +
+    segments.reduce((total, segment) => total + segment.duration, 0)
   )
 }
 

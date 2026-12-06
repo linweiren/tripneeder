@@ -52,6 +52,7 @@ export type TripInput = {
   people?: number
   tags: TripTag[]
   location: TripLocation
+  /** Historical generation identity only; no longer used for recommendations. */
   requiredPersonalPlaceIds?: string[]
   useRequiredPlacesAsOrigin?: boolean
 }

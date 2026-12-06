@@ -1,9 +1,9 @@
 import type { TripInput } from '../../types/trip'
 import { isValidPlaceId } from '../personalPlaces/personalPlaceData.js'
 
-export const MAX_REQUIRED_PERSONAL_PLACES = 2
-
 // Only effective trip preferences belong in the durable generation identity.
+// Historical requests retain deprecated fields solely so an existing paid generation
+// can be recovered with its original identity; the generation pipeline ignores them.
 export function normalizeGenerationInput(value: unknown): TripInput | null {
   if (!value || typeof value !== 'object') return null
   const v = value as TripInput

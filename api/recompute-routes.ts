@@ -1,5 +1,4 @@
 import { repairTransportSegments } from './_lib/google-routes.js'
-import { refreshRouteStopCoordinates } from './_lib/google-places.js'
 import { handleApiOptions, requireAuthenticatedUser } from './_lib/authenticated-user.js'
 import { consumeApiRateLimit, getRequestClientKey, isFiniteCoordinate, isJsonWithinLimit, isRecord } from './_lib/request-guards.js'
 import type { Stop, TransportMode, TransportSegment } from '../src/types/trip.js'
@@ -33,7 +32,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const body = req.body
   if (!isRecord(body) || !Array.isArray(body.stops) || body.stops.length < 1 || body.stops.length > 30 ||
     (body.transportSegments !== undefined && (!Array.isArray(body.transportSegments) || body.transportSegments.length > 29 || !body.transportSegments.every(isValidSegment))) ||
-    (body.refreshCoordinates !== undefined && typeof body.refreshCoordinates !== 'boolean') ||
     !['scooter', 'car', 'public_transit'].includes(String(body.transportMode)) ||
     !isJsonWithinLimit(body, 32_000) || !body.stops.every(isValidStop)) {
     res.status(400).json({ error: '行程站點或交通方式格式不正確，或資料超過限制。' })
@@ -59,20 +57,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const transportSegments = (body.transportSegments ?? []) as TransportSegment[]
 
   try {
-    let routeStops = stops
-    if (body.refreshCoordinates === true) {
-      try {
-        routeStops = await refreshRouteStopCoordinates(stops)
-      } catch (error) {
-        res.status(422).json({ error: error instanceof Error ? error.message : '無法確認地點座標，請稍後再試。' })
-        return
-      }
-    }
     const { segments, routesFailed } = await repairTransportSegments(
       transportSegments || [],
-      routeStops,
+      stops,
       transportMode,
-      body.refreshCoordinates === true ? { allowLongerEstimates: true } : undefined,
     )
 
     const totalTime =
@@ -83,7 +71,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       transportSegments: segments,
       totalTime,
       routesFailed,
-      ...(body.refreshCoordinates === true ? { stops: routeStops } : {}),
     })
   } catch (error) {
     console.error('Failed to recompute routes:', error)

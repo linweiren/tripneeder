@@ -432,11 +432,10 @@ export function buildQuickAccessMessage(baseUrl: string): messagingApi.TextMessa
     quickReply: { items: [
       { type: 'action', action: { type: 'message', label: '開始排行程', text: '開始排行程' } },
       { type: 'action', action: { type: 'message', label: '查詢點數', text: '查詢點數' } },
-      { type: 'action', action: { type: 'uri', label: '最近行程', uri: `${base}/recent` } },
-      { type: 'action', action: { type: 'uri', label: '我的收藏', uri: `${base}/favorites` } },
-      { type: 'action', action: { type: 'uri', label: '我的地點', uri: `${base}/my-places` } },
+      { type: 'action', action: { type: 'message', label: '最近行程', text: '最近行程' } },
+      { type: 'action', action: { type: 'message', label: '我的收藏', text: '我的收藏' } },
+      { type: 'action', action: { type: 'message', label: '我的地點', text: '我的地點' } },
       { type: 'action', action: { type: 'uri', label: '旅人分享', uri: `${base}/community` } },
-      { type: 'action', action: { type: 'uri', label: '天氣資訊', uri: `${base}/` } },
     ] },
   }
 }

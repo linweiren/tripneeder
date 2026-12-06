@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
-import { refreshPersonalLibraryPlaces, searchPersonalLibraryPlaces } from './_lib/google-places.js'
+import { refreshPersonalLibraryPlaces, searchPersonalLibraryPlaces } from './_lib/google-places-replacement.js'
 import { handleApiOptions, requireAuthenticatedUser } from './_lib/authenticated-user.js'
 import { consumeApiRateLimit, getRequestClientKey, hasValidCoordinatePair, isJsonWithinLimit, isRecord } from './_lib/request-guards.js'
 

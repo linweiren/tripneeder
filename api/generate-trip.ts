@@ -5,7 +5,6 @@ import https from 'node:https'
 import { getLineProfile, lineConfig } from './_lib/line-security.js'
 import { requireAuthenticatedUser, handleApiOptions } from './_lib/authenticated-user.js'
 import { claimGeneration, createGenerationStore, generationInput, isGenerationId, readGeneration } from './_lib/trip-generations.js'
-import { MAX_REQUIRED_PERSONAL_PLACES } from '../src/services/ai/generationInput.js'
 import { appendFileSync } from 'node:fs'
 import { buildTripPrompt, buildRetryTripSkeletonPrompt, parseTripPlanSkeletonResponse } from '../src/services/ai/tripPlanPrompt.js'
 import { getTripPlanStyleLabel, normalizeTripPlanIdentity, normalizeTripPlanIdentities } from '../src/services/ai/tripPlanIdentity.js'
@@ -41,7 +40,6 @@ import {
   validatePlanOpeningHours,
   resolveOpeningHoursTimelineStart,
   isCandidateOpenForVisit,
-  assessRequiredPersonalPlaces,
   getNearbyPlaceCandidates,
   resolveLocation,
   formatNearbyRecommendations,
@@ -57,10 +55,8 @@ import {
   type TripCandidateDebugSession,
 } from './_lib/trip-candidate-debug.js'
 import { loadServerPreferenceProfile } from './_lib/server-personalization-profile.js'
-import { loadUserSavedPlaceIds } from './_lib/personal-place-ids.js'
-import { repairRepeatedAttractionStops } from './_lib/attraction-groups.js'
 import type { DiagnosticStageContext } from './_lib/trip-quality-diagnostics.js'
-import { getRouteInfo, repairTransportSegments } from './_lib/google-routes.js'
+import { repairTransportSegments } from './_lib/google-routes.js'
 import { chooseSupplementalInsertion, createSupplementRouteContext, createRepairRouteResolver,
   resolveMealComparisonRoutes, SUPPLEMENT_SIMILAR_SCORE_TOLERANCE,
   hasReusableStaticRouteTimings,
@@ -268,10 +264,6 @@ async function generateTrip(req: VercelRequest, res: VercelResponse, lineId?: st
   res.on?.('close', () => { if (!res.writableEnded) controller.abort() })
   let commitStarted = false
   try {
-    if ((input.requiredPersonalPlaceIds?.length ?? 0) > MAX_REQUIRED_PERSONAL_PLACES) {
-      res.status(422).json({ error: `必去地點最多選擇 ${MAX_REQUIRED_PERSONAL_PLACES} 個，請回到我的地點重新選擇。` })
-      return
-    }
     // Completed/running generation recovery returns above without consuming a new quota.
     // A rejected new attempt releases its fenced lease in the existing finally block.
     if (await consumeApiRateLimit(`trip-generation:ip:${getRequestClientKey(req)}`, 3, 60_000) !== 'allowed' ||
@@ -323,15 +315,21 @@ async function generateTrip(req: VercelRequest, res: VercelResponse, lineId?: st
 async function runTripGeneration(req: VercelRequest, res: VercelResponse, request: GenerateTripPlansRequest,
   supabase: PointsSupabaseClient, userId: string, apiKey: string,
   complete: (response: GenerateTripPlansResponse) => Promise<GenerateTripPlansResponse>) {
-  // The effective request can change after provider checks; the persisted identity must not.
+  // Keep historical request identity intact while excluding retired personal-place fields from planning.
   request = { ...request, input: { ...request.input, location: { ...request.input.location } } }
-  const startPlaceQuery = request.input.useRequiredPlacesAsOrigin ? '' : request.input.location.name.trim()
-  const requiredWarnings: string[] = []
+  const legacyPlaceholderOrigin = request.input.useRequiredPlacesAsOrigin &&
+    request.input.location.name === '必去地點' && !hasValidCoordinatePair(request.input.location.lat, request.input.location.lng)
+  delete request.input.requiredPersonalPlaceIds
+  delete request.input.useRequiredPlacesAsOrigin
+  if (legacyPlaceholderOrigin) {
+    res.status(422).json({ error: '原行程沒有可用的起點，請返回首頁重新選擇起點。' })
+    return
+  }
   // 若缺乏座標但有地名（手動輸入起點），先進行解析以補齊座標，否則搜尋會缺乏地理偏好
   let locationWarning = ''
   if (
     !hasValidCoordinatePair(request.input.location.lat, request.input.location.lng) &&
-    request.input.location.name && !request.input.useRequiredPlacesAsOrigin
+    request.input.location.name
   ) {
     console.debug('[trip-location-source]', {
       at: new Date().toISOString(),
@@ -355,54 +353,6 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
   // 獲取並合併人設
   const persona = await getMergedPersona(supabase, userId, request.input)
   const preferenceProfile = await loadServerPreferenceProfile(supabase, userId)
-  let personalPlaceIds: string[] = []
-  try {
-    personalPlaceIds = await loadUserSavedPlaceIds(supabase, userId)
-  } catch (error) {
-    // Older deployments may not have migration 020 yet. Private-library lookup is
-    // additive; it must never take ordinary trip generation down with it.
-    console.warn('Personal place lookup unavailable; using public nearby candidates only.', error)
-  }
-  let requiredPersonalPlaceIds = request.input.requiredPersonalPlaceIds ?? []
-  if (requiredPersonalPlaceIds.some(placeId => !personalPlaceIds.includes(placeId))) {
-    res.status(422).json({ error: '必去地點已不在你的清單，或目前無法確認，請重新選擇。' })
-    return
-  }
-  if (requiredPersonalPlaceIds.length) {
-    const assessed = await assessRequiredPersonalPlaces(requiredPersonalPlaceIds, request.input)
-    const available = assessed.filter(place => !place.reason)
-    for (const place of assessed.filter(item => item.reason)) {
-      requiredWarnings.push(`必去地點「${place.name}」未加入本次行程：${place.reason}。`)
-    }
-    const origin = request.input.location
-    const hasReference = hasValidCoordinatePair(origin.lat, origin.lng)
-    if (hasReference) {
-      available.sort((a, b) =>
-        calculateDistance(origin.lat!, origin.lng!, a.lat!, a.lng!) -
-        calculateDistance(origin.lat!, origin.lng!, b.lat!, b.lng!))
-    }
-    const maxRequired = Math.floor((getAllowedTripMinutes(request.input) ?? 0) / 40)
-    for (const place of available.slice(maxRequired)) {
-      requiredWarnings.push(`必去地點「${place.name}」未加入本次行程：行程時間不足。`)
-    }
-    const accepted = available.slice(0, maxRequired)
-    requiredPersonalPlaceIds = accepted.map(place => place.placeId)
-    request.input.requiredPersonalPlaceIds = requiredPersonalPlaceIds
-    if (request.input.useRequiredPlacesAsOrigin) {
-      // If all selected places are unavailable, their coordinates can still anchor nearby search.
-      const located = assessed.filter(place => place.lat !== undefined && place.lng !== undefined)
-      if (hasReference) located.sort((a, b) =>
-        calculateDistance(origin.lat!, origin.lng!, a.lat!, a.lng!) -
-        calculateDistance(origin.lat!, origin.lng!, b.lat!, b.lng!))
-      const anchor = accepted[0] ?? located[0]
-      if (anchor && anchor.lat !== undefined && anchor.lng !== undefined) {
-        request.input.location = { name: anchor.name, lat: anchor.lat, lng: anchor.lng }
-        if (assessed.length > 1 && !hasReference) {
-          requiredWarnings.push('未取得目前位置，已依勾選順序選擇搜尋中心。')
-        }
-      }
-    }
-  }
   recordEvidenceProfile(persona.stamina, preferenceProfile.sampleCount, (preferenceProfile.foodSubtypeScores.cafe ?? 0) > 0)
 
   // 9D-7: 智慧前置搜尋 (Search-Inject)
@@ -427,16 +377,7 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
   const nearbyPlaceCandidates = await getNearbyPlaceCandidates({
     ...request,
     persona,
-  }, candidateDebugSession ?? undefined, { preferenceProfile, personalPlaceIds, requiredPersonalPlaceIds, startPlaceQuery })
-  const unavailableIds = requiredPersonalPlaceIds.filter(placeId =>
-    !nearbyPlaceCandidates.allCandidates.some(candidate => candidate.placeId === placeId))
-  if (unavailableIds.length) {
-    for (const place of (await assessRequiredPersonalPlaces(unavailableIds, request.input))) {
-      requiredWarnings.push(`必去地點「${place.name}」未加入本次行程：${place.reason ?? '目前無法通過候選驗證'}。`)
-    }
-    requiredPersonalPlaceIds = requiredPersonalPlaceIds.filter(placeId => !unavailableIds.includes(placeId))
-    request.input.requiredPersonalPlaceIds = requiredPersonalPlaceIds
-  }
+  }, candidateDebugSession ?? undefined, { preferenceProfile })
   candidateDebugSession?.recordCandidateSets(nearbyPlaceCandidates)
   candidateDebugSession?.recordAiInput(getPromptCandidateSelection(nearbyPlaceCandidates))
   const nearbyPlaces = [formatNearbyRecommendations(nearbyPlaceCandidates),
@@ -865,11 +806,6 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
           persona.stamina,
         )
 
-        if (result.plan && !result.routesFailed) {
-          result.plan = await improvePersonalDistributionAndRoute(
-            result.plan, request.input, nearbyPlaceCandidates, crossPlanUsedPlaceIds,
-          )
-        }
         finalRepairResults.push({
           sourcePlan: plan,
           ...result,
@@ -1090,35 +1026,6 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
       finalResponse.plans = choices.plans
       finalResponse.warnings = [...(finalResponse.warnings ?? []), ...choices.warnings]
 
-      const safePlans: TripPlan[] = []
-      const optionalPersonalIds = new Set(nearbyPlaceCandidates.allCandidates
-        .filter(candidate => candidate.isPersonalPlace && !candidate.isRequiredPersonalPlace && !candidate.isRequiredStartPlace)
-        .map(candidate => candidate.placeId))
-      for (const plan of finalResponse.plans) {
-        const missingRequired = (request.input.requiredPersonalPlaceIds ?? []).some(placeId =>
-          !plan.stops.some(stop => stop.placeId === placeId))
-        if (missingRequired) {
-          validationSummaries.set(plan.id, ['必去地點無法全部安排，請調整行程時間或重新選擇。'])
-          continue
-        }
-        if (!(await getVerifiedPersonalTravelFailures(plan, request.input, optionalPersonalIds)).length) {
-          safePlans.push(plan)
-          continue
-        }
-        const fallback = await repairAndValidatePlanForDelivery(
-          plan, request.input, nearbyPlaceCandidates, optionalPersonalIds, 'personal-travel-fallback',
-          new Set(safePlans.flatMap(getPlanPlaceIds)), candidateDebugSession ?? undefined, persona.stamina,
-        )
-        if (fallback.plan && !fallback.routesFailed &&
-          !(await getVerifiedPersonalTravelFailures(fallback.plan, request.input, optionalPersonalIds)).length &&
-          (request.input.requiredPersonalPlaceIds ?? []).every(placeId => fallback.plan!.stops.some(stop => stop.placeId === placeId))) {
-          safePlans.push(fallback.plan)
-        } else {
-          validationSummaries.set(plan.id, ['附近收藏地點交通時間無法確認，且無法完成替代安排。'])
-        }
-      }
-      finalResponse.plans = safePlans
-
       const finalPlanIds = new Set(finalResponse.plans.map((plan) => plan.id))
       const unresolvedPlanIds = PLAN_IDS.filter((planId) => !finalPlanIds.has(planId))
       if (unresolvedPlanIds.length > 0) {
@@ -1138,17 +1045,11 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
         }
         console.warn('[no-available-plans]', noPlanPayload)
         writeGenerateDebugLog('no-available-plans', noPlanPayload)
-        throw new TripPlanUnavailableError(request.input.requiredPersonalPlaceIds?.length
-          ? '必去地點無法全部安排，請延長行程時間、調整時段或重新選擇地點。'
-          : '目前無法安排符合條件的行程，請嘗試延長行程時間、調整時段或更換地點。')
+        throw new TripPlanUnavailableError('目前無法安排符合條件的行程，請嘗試延長行程時間、調整時段或更換地點。')
       }
 
       if (!finalResponse.warnings) finalResponse.warnings = []
       const responseWarnings = finalResponse.warnings
-      responseWarnings.push(...requiredWarnings)
-      if (nearbyPlaceCandidates.unavailableStartPlaceName) {
-        responseWarnings.push(`指定起點「${nearbyPlaceCandidates.unavailableStartPlaceName}」無法確認可在行程開始時作為第一站，已改以附近地點規劃；可能與營業時間或停留時間有關。`)
-      }
       const demandWarningGroups = new Map<string, string[]>()
       finalResponse.plans = finalResponse.plans.map(plan => {
         const demandWarnings = getVisitRequirementWarnings(plan, request.input, nearbyPlaceCandidates)
@@ -1175,7 +1076,6 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
         finalResponse.warnings.push(
           `目前僅 ${finalResponse.plans.length} 個風格方案通過驗收；未能提供的風格：${unresolvedPlanIds.map(getTripPlanStyleLabel).join('、')}。`,
         )
-        finalResponse.warnings.push('部分方案無法安排；可嘗試延長行程時間、調整時段或更換地點。')
       }
 
       writeTripCandidateDebugReport(
@@ -1437,10 +1337,6 @@ Hard constraints for real places:
 - Every selected candidate must have known Google opening hours. Schedule it only inside that available window, make sure the visit ends no later than leaveBy, and do not select a candidate whose opening window cannot support at least 40 minutes of visit time in the user's trip window (45 minutes for food).
 - Treat bestSlots as the allowed position hint: early belongs in the first third, middle in the middle third, late in the final third. Do not place a candidate with only late availability in the first half of the route.
 - When FIRST_STOP_CANDIDATES_WITHIN_2KM exists, stops[0] must come from that section.
-- When REQUIRED_START_PLACE exists, include that exact placeId exactly once as stops[0] in every plan; it takes precedence over cross-plan diversity.
-- Include every place in REQUIRED_PERSONAL_PLACES exactly once in every plan. Preserve opening hours, the requested duration and route feasibility. Never substitute or invent a required place.
-- A venue and its named internal attraction/facility (for example, a museum and one of its exhibit areas, or a scenic area and its pavilion) are one visit. Do not schedule two candidates from the same venue group in one plan.
-- PERSONAL_PLACE_CANDIDATES contains optional saved places. Evaluate them using the same suitability criteria as other candidates, without prioritizing them for being saved. Preserve opening hours, route feasibility and meal timing.
 - If a candidate list is provided but seems imperfect, still choose from that list instead of fabricating a place.
 - Return JSON only. No markdown. No commentary.
 `.trim()
@@ -1584,55 +1480,14 @@ export function applyCandidateGroundingToPlan(
   candidates: NearbyPlaceCandidates,
 ): TripPlan {
   recordAiDurations(plan)
-  let groundedStops = (plan.stops ?? []).map((stop, index) =>
-    groundStopWithCandidate(stop, index, candidates),
-  )
-  const requiredStartPlace = candidates.requiredStartPlaceId
-    ? candidates.allCandidates.find(candidate => candidate.placeId === candidates.requiredStartPlaceId)
-    : undefined
-  if (requiredStartPlace) {
-    const existingAnchor = groundedStops.find(stop => stop.placeId === requiredStartPlace.placeId)
-    const anchor = existingAnchor ?? applyCandidateToStop({
-      id: `required-start-${plan.id}`,
-      name: requiredStartPlace.name,
-      type: requiredStartPlace.role === 'food' ? 'food' : 'main_activity',
-      description: '',
-      address: requiredStartPlace.address,
-      duration: 60,
-    }, requiredStartPlace)
-    groundedStops = [anchor, ...groundedStops.filter(stop => stop.placeId !== requiredStartPlace.placeId)]
-  }
-  let requiredPlaceAdded = false
-  for (const candidate of candidates.allCandidates.filter(item => item.isRequiredPersonalPlace)) {
-    if (groundedStops.some(stop => stop.placeId === candidate.placeId)) continue
-    const existingIds = new Set(groundedStops.map(stop => stop.id))
-    let id = `required-personal-${plan.id}-${groundedStops.length}`
-    while (existingIds.has(id)) id += '-1'
-    groundedStops.push(applyCandidateToStop({
-      id, name: candidate.name, type: candidate.role === 'food' ? 'food' : 'main_activity',
-      description: '', address: candidate.address, duration: 60,
-    }, candidate))
-    requiredPlaceAdded = true
-  }
-  const beforeAttractionRepair = groundedStops
-  groundedStops = repairRepeatedAttractionStops(
-    groundedStops,
-    candidates.allCandidates,
-    (stop, candidate) => applyCandidateToStop({ ...stop, description: '' }, candidate),
-  )
-  const placeOrderChanged = groundedStops.length !== beforeAttractionRepair.length ||
-    groundedStops.some((stop, index) => stop.id !== beforeAttractionRepair[index]?.id ||
-      stop.placeId !== beforeAttractionRepair[index]?.placeId)
-  const startOrderChanged = Boolean(requiredStartPlace && plan.stops?.[0]?.placeId !== requiredStartPlace.placeId)
   const grounded = {
     ...plan,
-    stops: groundedStops,
-    rainBackup: repairRepeatedAttractionStops(
-      (plan.rainBackup ?? []).map((stop, index) => groundStopWithCandidate(stop, index, candidates)),
-      candidates.allCandidates,
-      (stop, candidate) => applyCandidateToStop({ ...stop, description: '' }, candidate),
+    stops: (plan.stops ?? []).map((stop, index) =>
+      groundStopWithCandidate(stop, index, candidates),
     ),
-    transportSegments: requiredStartPlace || requiredPlaceAdded || placeOrderChanged || startOrderChanged ? [] : plan.transportSegments,
+    rainBackup: (plan.rainBackup ?? []).map((stop, index) =>
+      groundStopWithCandidate(stop, index, candidates),
+    ),
   }
   originalActivitySkeletons.set(grounded, originalActivitySkeletons.get(plan) ??
     plan.stops.map(stop => ({ ...stop, googleTypes: stop.googleTypes?.slice() })))
@@ -1649,10 +1504,6 @@ function groundStopWithCandidate(
   candidates: NearbyPlaceCandidates,
 ) {
   const candidate = findMatchingCandidateForStop(stop, index, candidates)
-  if (candidate?.isRequiredStartPlace && candidate.placeId !== stop.placeId &&
-    normalizeStopSearchText(candidate.name) !== normalizeStopSearchText(stop.name)) {
-    return stop
-  }
   return candidate ? applyCandidateToStop(stop, candidate) : stop
 }
 
@@ -1901,40 +1752,7 @@ export async function repairPlanForDelivery(
         crossPlanUsedPlaceIds)
     : { plan: finalCapacityRepair.plan, routesFailed: false }
   traceDurationPlan(finalCapacityRepair.plan, finalMealRepair.plan, 'meal_alignment')
-  let finalStops = finalMealRepair.plan.stops
-  const requiredStartCandidate = candidates.requiredStartPlaceId
-    ? candidates.allCandidates.find(candidate => candidate.placeId === candidates.requiredStartPlaceId)
-    : undefined
-  if (requiredStartCandidate) {
-    const anchor = finalStops.find(stop => stop.placeId === requiredStartCandidate.placeId) ??
-      applyCandidateToStop({
-        id: `required-start-${plan.id}`,
-        name: requiredStartCandidate.name,
-        type: requiredStartCandidate.role === 'food' ? 'food' : 'main_activity',
-        description: '', address: requiredStartCandidate.address, duration: 60,
-      }, requiredStartCandidate)
-    finalStops = [anchor, ...finalStops.filter(stop => stop.placeId !== requiredStartCandidate.placeId)]
-  }
-  finalStops = repairRepeatedAttractionStops(finalStops, candidates.allCandidates,
-    (stop, candidate) => applyCandidateToStop({ ...stop, description: '' }, candidate),
-    (stop, candidate, index) => {
-      const arrival = getEstimatedArrivalMinutesForStop(finalStops, index,
-        { ...input, scheduleStartTime: finalMealRepair.plan.scheduleStartTime },
-        finalMealRepair.plan.transportSegments)
-      const replacement = applyCandidateToStop({ ...stop, description: '' }, candidate)
-      return isCandidateOpenForVisit(candidate, arrival, replacement.duration)
-    })
-  const finalPlaceOrderChanged = finalStops.length !== finalMealRepair.plan.stops.length ||
-    finalStops.some((stop, index) => stop.id !== finalMealRepair.plan.stops[index]?.id ||
-      stop.placeId !== finalMealRepair.plan.stops[index]?.placeId)
-  const finalRouteRepair = finalPlaceOrderChanged
-    ? await resolveRoutes(finalMealRepair.plan.transportSegments, finalStops, plan.transportMode)
-    : { segments: finalMealRepair.plan.transportSegments, routesFailed: false }
-  const finalPlan = normalizePlanTotalTime({
-    ...finalMealRepair.plan,
-    stops: finalStops,
-    transportSegments: finalRouteRepair.segments,
-  })
+  const finalPlan = normalizePlanTotalTime(finalMealRepair.plan)
   rememberPlanTextTransition(plan, finalPlan, repairedStops, scheduleAlignedStops,
     routedPlan, initialCapacityRepair.plan, mealRepair.plan, mealCapacityRepair.plan, preExpansionPlan,
     expandedStops, routeRepairedPlan, coverageRepairedPlan, trimmedPlan, postCoverageMealAlignment.plan,
@@ -1992,7 +1810,6 @@ export async function repairPlanForDelivery(
     plan: deliveredPlan,
     routesFailed:
       routesFailed ||
-      finalRouteRepair.routesFailed ||
       initialRouteRepair.routesFailed ||
       expansionResult.routesFailed ||
       initialCapacityRepair.routesFailed ||
@@ -2145,116 +1962,6 @@ function haveStopRouteEndpointsChanged(before: Stop[], after: Stop[]) {
       stop.lng !== nextStop?.lng
     )
   })
-}
-
-// Only adopt optional changes after fresh route and full delivery validation.
-export function getPersonalTravelFailures(plan: TripPlan, optionalPersonalIds: ReadonlySet<string>) {
-  return plan.stops.flatMap((stop, index) => {
-    if (!stop.placeId || !optionalPersonalIds.has(stop.placeId)) return []
-    const adjacent = [
-      ...(index > 0 ? [[plan.stops[index - 1], stop]] : []),
-      ...(index + 1 < plan.stops.length ? [[stop, plan.stops[index + 1]]] : []),
-    ]
-    if (adjacent.length === 0 || adjacent.some(([from, to]) => {
-      const segment = plan.transportSegments?.find(item => item.fromStopId === from.id && item.toStopId === to.id)
-      return !segment || !Number.isFinite(segment.duration) || segment.duration <= 0 ||
-        segment.duration > 10 || /估算/.test(segment.label ?? '')
-    })) return [stop.placeId]
-    return []
-  })
-}
-
-export async function getVerifiedPersonalTravelFailures(
-  plan: TripPlan, input: TripInput, optionalPersonalIds: ReadonlySet<string>,
-) {
-  const failures = new Set(getPersonalTravelFailures(plan, optionalPersonalIds))
-  if (!optionalPersonalIds.size) return [...failures]
-  const origin: Stop = { id: 'origin', name: '', type: 'main_activity', description: '', address: '', duration: 0,
-    lat: input.location.lat, lng: input.location.lng }
-  for (let index = 0; index < plan.stops.length; index++) {
-    const stop = plan.stops[index]
-    if (!stop.placeId || !optionalPersonalIds.has(stop.placeId) || failures.has(stop.placeId)) continue
-    const edges: Array<[Stop, Stop]> = [
-      [index === 0 ? origin : plan.stops[index - 1], stop],
-      ...(index + 1 < plan.stops.length ? [[stop, plan.stops[index + 1]] as [Stop, Stop]] : []),
-    ]
-    for (const [from, to] of edges) {
-      const result = await getRouteInfo(from, to, plan.transportMode)
-      const seconds = result.routeInfo?.durationSeconds
-      if (result.apiFailed || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0 || seconds > 600) {
-        failures.add(stop.placeId)
-        break
-      }
-    }
-  }
-  return [...failures]
-}
-
-export async function improvePersonalDistributionAndRoute(
-  plan: TripPlan,
-  input: GenerateTripPlansRequest['input'],
-  candidates: NearbyPlaceCandidates,
-  usedByOtherPlans: Set<string>,
-): Promise<TripPlan> {
-  const eligible = filterDemandCandidates(candidates, input)
-  const context = createSupplementRouteContext()
-  let selected = plan
-  const savedIds = new Set(candidates.allCandidates.filter(candidate => candidate.isPersonalPlace).map(candidate => candidate.placeId))
-  const baselineRequirements = assessVisitRequirements(plan, input, candidates)
-  const tryChange = async (stops: Stop[], requireShorterRoute: boolean) => {
-    const routing = await resolveMealComparisonRoutes(context, stops, selected.transportMode, context.calls)
-    if (!routing || routing.routesFailed) return false
-    const trial = normalizePlanTotalTime({ ...selected, stops, transportSegments: routing.segments })
-    if (requireShorterRoute &&
-      trial.transportSegments.reduce((total, segment) => total + segment.duration, 0) >=
-      selected.transportSegments.reduce((total, segment) => total + segment.duration, 0)) return false
-    const requirements = assessVisitRequirements(trial, input, candidates)
-    if (baselineRequirements.some(before => before.status === 'satisfied' &&
-      requirements.find(after => after.label === before.label)?.status !== 'satisfied')) return false
-    if ((await getDeliveryPlanIssues(trial, input, 'optional-personal-route', { candidates })).length) return false
-    selected = carryOriginalActivities(selected, trial)
-    return true
-  }
-
-  // Replace repeated or excess saved places only when a verified alternative works.
-  for (let index = 0; index < selected.stops.length; index++) {
-    const stop = selected.stops[index]
-    if (!stop.placeId || !savedIds.has(stop.placeId) || stop.placeId === candidates.requiredStartPlaceId ||
-      input.requiredPersonalPlaceIds?.includes(stop.placeId)) continue
-    const savedBefore = selected.stops.slice(0, index).filter(item => item.placeId && savedIds.has(item.placeId)).length
-    if (savedBefore < 2 && !usedByOtherPlans.has(stop.placeId)) continue
-    const usedHere = new Set(selected.stops.map(item => item.placeId))
-    const alternatives = eligible.otherCandidates.filter(candidate =>
-      !usedHere.has(candidate.placeId) && !usedByOtherPlans.has(candidate.placeId) &&
-      (!candidate.isPersonalPlace || savedBefore < 2 && candidate.isSameDistrictPersonalPlace) &&
-      inferStopTypeFromCandidate(candidate) === stop.type &&
-      (index !== 0 || isFirstStopCandidateWithinDistance(candidate)))
-    alternatives.sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
-    for (const candidate of alternatives.slice(0, 3)) {
-      const replacement = applyCandidateToStop({ ...stop, description: '' }, candidate)
-      const stops = selected.stops.map((item, position) => position === index ? replacement : item)
-      if (await tryChange(stops, false)) break
-    }
-  }
-
-  // Compare at most three adjacent swaps, keeping the original first stop.
-  // Real routes and the complete opening/meal rules decide whether to keep a swap.
-  let comparisons = 0
-  for (let index = 1; index + 1 < selected.stops.length && comparisons < 3; index++) {
-    const previous = selected.stops[index - 1]
-    const current = selected.stops[index]
-    const next = selected.stops[index + 1]
-    if ([previous.lat, previous.lng, current.lat, current.lng, next.lat, next.lng].every(Number.isFinite) &&
-      calculateDistance(previous.lat!, previous.lng!, next.lat!, next.lng!) <
-      calculateDistance(previous.lat!, previous.lng!, current.lat!, current.lng!)) {
-      const reordered = [...selected.stops]
-      reordered[index] = next
-      reordered[index + 1] = current
-      comparisons++
-      await tryChange(reordered, true)
-    }
-  }
-  return selected === plan ? plan : finalizePlanText(rememberPlanTextTransition(plan, selected))
 }
 
 export async function repairAndValidatePlanForDelivery(
@@ -2724,13 +2431,6 @@ export async function getDeliveryPlanIssues(
 ) {
   logPlanQualitySummary(plan, input, phase)
 
-  if (options.candidates?.requiredStartPlaceId &&
-    plan.stops[0]?.placeId !== options.candidates.requiredStartPlaceId) {
-    return ['指定起點店家必須是行程第一站']
-  }
-  const missingRequired = (input.requiredPersonalPlaceIds ?? []).filter(placeId =>
-    !plan.stops.some(stop => stop.placeId === placeId))
-  if (missingRequired.length) return ['必去地點無法全部安排，請調整行程時間或重新選擇。']
   const firstStopDistanceIssue = getFirstStopDistanceIssue(plan, input, options.candidates)
   const placesIssues = firstStopDistanceIssue ? [firstStopDistanceIssue] : []
   const hardIssues = getHardPlanQualityIssues(plan, input, placesIssues, { ...options, skipMealCoverage: true })
@@ -3179,19 +2879,6 @@ export function pickCandidateForStop(
 ) {
   const existingCandidate = knownExistingCandidate ?? findMatchingCandidateForStop(stop, index, candidates)
 
-  if (existingCandidate?.isRequiredPersonalPlace && !usedPlaceIds.has(existingCandidate.placeId) &&
-    !avoidedPlaceIds.has(existingCandidate.placeId)) return existingCandidate
-
-  if (index === 0 && candidates.requiredStartPlaceId) {
-    const requiredStart = candidates.allCandidates.find(candidate =>
-      candidate.placeId === candidates.requiredStartPlaceId && candidate.isRequiredStartPlace,
-    )
-    if (requiredStart && (arrivalMinutes === undefined ||
-      isCandidateOpenForVisit(requiredStart, arrivalMinutes, getMinimumStopDuration(applyCandidateToStop(stop, requiredStart))))) {
-      return requiredStart
-    }
-  }
-
   if (
     existingCandidate &&
     isCandidateAllowedForStopIndex(existingCandidate, index) &&
@@ -3296,11 +2983,6 @@ function alignStopsWithCandidateAvailability(
     )
     const estimatedDuration = Math.max(getMinimumStopDuration(stop), Number(stop.duration) || 0)
     const existingCandidate = findMatchingCandidateForStop(stop, index, candidates)
-
-    if (index === 0 && existingCandidate?.isRequiredStartPlace) {
-      usedPlaceIds.add(existingCandidate.placeId)
-      return applyCandidateToStop(stop, existingCandidate)
-    }
 
     if (
       existingCandidate &&

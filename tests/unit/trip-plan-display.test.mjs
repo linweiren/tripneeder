@@ -10,6 +10,8 @@ import * as identity from '../../src/services/ai/tripPlanIdentity.ts'
 import * as storage from '../../src/utils/tripPlanStorage.ts'
 import * as timing from '../../src/utils/tripTiming.ts'
 import * as detailIdentity from '../../src/utils/detailIdentity.ts'
+import * as replacementCandidates from '../../src/services/ai/replacementCandidates.ts'
+import * as generationFailure from '../../src/services/ai/generationFailure.ts'
 import { readGenerationPreview } from '../../src/services/ai/generationPreview.ts'
 
 const shareRenderCalls = []
@@ -66,14 +68,18 @@ function mocksFor(plans, session = { status: 'success' }, detailSource, search =
     '../utils/detailIdentity': detailIdentity,
     '../components/CurrentWeatherDashboard': { __esModule: true, default: () => null },
     '../components/WeatherCard': { __esModule: true, default: () => createElement('aside', { 'data-weather': 'retained' }) },
+    '../components/LineAccountPanel': { LineAccountPanel: () => null },
     '../components/community/ShareTripButton': { ShareTripButton: props => {
       shareRenderCalls.push(props)
       return createElement('button', { 'data-share': 'retained' }, '分享行程')
     } },
     '../components/community/SharedTripDiscussion': { SharedTripDiscussion: () => createElement('section', { 'data-discussion': 'retained' }) },
+    '../components/community/SharedTripExperience': { SharedTripExperience: () => null },
     '../services/community/communityService': {},
     '../utils/tripTiming': timing,
     '../services/ai/tripPlanIdentity': identity,
+    '../services/ai/replacementCandidates': replacementCandidates,
+    '../services/ai/generationFailure': generationFailure,
     '../services/auth/supabaseClient': {},
     '../services/auth/reverseGeocode': {},
     '../services/points/pointsService': { getCachedUserProfile: () => null },
@@ -168,9 +174,29 @@ test('shared detail uses the confirmed single-trip label despite an unrelated ge
   const { DetailPage } = loadComponent('src/pages/DetailPage.tsx', mocksFor(plans, {}, 'community', '?source=community&shareId=share-isolated'))
   const html = renderToStaticMarkup(createElement(DetailPage))
   assert.match(html, /<h1 class="page-title">方案一<\/h1>/)
-  assert.match(html, /data-weather="retained"/)
+  assert.doesNotMatch(html, /data-weather="retained"/)
   assert.match(html, /data-discussion="retained"/)
   assert.deepEqual(plans, before)
+})
+
+test('replacement uses the remote-main estimated adjacent segments and totals', () => {
+  const { buildEstimatedSegmentsAfterReplacement, getStopsAndSegmentsDuration } = loadComponent(
+    'src/pages/DetailPage.tsx', mocksFor([]), ['buildEstimatedSegmentsAfterReplacement', 'getStopsAndSegmentsDuration'],
+  )
+  const original = [
+    { id: 'a', name: '原站一', duration: 60 },
+    { id: 'b', name: '原站二', duration: 50 },
+    { id: 'c', name: '原站三', duration: 40 },
+  ]
+  const changed = original.map(stop => stop.id === 'b' ? { ...stop, name: '替換站' } : stop)
+  const segments = [
+    { fromStopId: 'a', toStopId: 'b', mode: 'car', duration: 11, label: '開車前往' },
+    { fromStopId: 'b', toStopId: 'c', mode: 'car', duration: 16, label: '開車前往' },
+  ]
+  const result = buildEstimatedSegmentsAfterReplacement(changed, original, segments, 'car', 1)
+  assert.deepEqual(result.map(segment => segment.duration), [11, 16])
+  assert.ok(result.every(segment => segment.label.includes('估算')))
+  assert.equal(getStopsAndSegmentsDuration(changed, result), 177)
 })
 
 test('public and own sharing cards normalize only pure legacy titles and retain authored titles', () => {

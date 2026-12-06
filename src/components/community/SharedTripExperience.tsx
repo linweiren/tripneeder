@@ -187,7 +187,7 @@ export function SharedTripExperience({ tripId }: { tripId: string }) {
                 <button className="community-photo-preview" type="button" onClick={() => setActivePhoto(photo)} aria-label={`放大查看相片 ${index + 1}`}><img src={photo.signed_url} alt={photo.caption || `行程相片 ${index + 1}`} loading="lazy" /></button>
                 {experience?.is_owner ? <div className="community-photo-owner-tools">
                   <label className="sr-only" htmlFor={`shared-photo-caption-${photo.id}`}>相片說明</label>
-                  <input id={`shared-photo-caption-${photo.id}`} maxLength={300} value={captionDrafts[photo.id] ?? ''} onChange={(event) => setCaptionDrafts((current) => ({ ...current, [photo.id]: event.target.value.slice(0, 300) }))} placeholder="加入相片說明" />
+                  <textarea id={`shared-photo-caption-${photo.id}`} rows={2} maxLength={300} value={captionDrafts[photo.id] ?? ''} onChange={(event) => setCaptionDrafts((current) => ({ ...current, [photo.id]: event.target.value.slice(0, 300) }))} placeholder="加入相片說明" />
                   {unsavedCaptions.has(photo.id) ? <button type="button" title="儲存相片說明" aria-label="儲存相片說明" onClick={() => void saveCaption(photo)} disabled={busyPhotoId === photo.id}><Save size={16} /></button> : null}
                   <button type="button" title="往前移" aria-label="相片往前移" onClick={() => void movePhoto(photo, -1)} disabled={index === 0 || busyPhotoId === photo.id}><ArrowUp size={16} /></button>
                   <button type="button" title="往後移" aria-label="相片往後移" onClick={() => void movePhoto(photo, 1)} disabled={index === photos.length - 1 || busyPhotoId === photo.id}><ArrowDown size={16} /></button>

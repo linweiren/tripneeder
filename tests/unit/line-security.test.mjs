@@ -72,6 +72,52 @@ for (const text of ['查詢點數', '功能選單']) test(`LINE ${text} works at
   assert.equal(replies.length,1)
   assert.match(JSON.stringify(replies[0]), text==='查詢點數' ? /3 點/ : /最近行程/)
 })
+for (const [text, kind] of [['最近行程','recent'], ['我的收藏','favorite']]) test(`LINE ${text} returns owner's records at low balance`, async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, u => {
+    if (u.pathname.endsWith('/get_line_user_profile')) return Response.json({ id: owner, points_balance: 0 })
+    assert.equal(u.pathname, '/rest/v1/trip_records')
+    assert.equal(u.searchParams.get('user_id'), `eq.${owner}`)
+    assert.equal(u.searchParams.get('kind'), `eq.${kind}`)
+    assert.equal(u.searchParams.get('limit'), '6')
+    return Response.json([{ plan: { title: '自己的旅程', stops: [{ name: '自己的景點' }] }, created_at: '2026-12-06T00:00:00Z' }])
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text}}])
+  assert.equal(res.code,200)
+  assert.match(JSON.stringify(replies[0]), /自己的旅程/)
+  assert.equal(replies[0].messages[0].contents.type, 'carousel')
+})
+test('LINE my places shows only the bound user folders without requiring points', async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, u => {
+    if (u.pathname.endsWith('/get_line_user_profile')) return Response.json({id:owner,points_balance:0})
+    assert.equal(u.pathname,'/rest/v1/personal_place_lists')
+    assert.equal(u.searchParams.get('user_id'),`eq.${owner}`)
+    return Response.json([{id:'folder-1',name:'想去'}])
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text:'我的地點'}}])
+  assert.equal(res.code,200); assert.match(JSON.stringify(replies[0]),/地點清單 想去/)
+})
+for (const text of ['天氣資訊', '天氣 雲林縣東勢鄉', '個人偏好', '修改偏好 預算', '偏好 預算 小資']) test(`removed LINE command is harmless: ${text}`, async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, u => { assert.ok(u.pathname.endsWith('/get_line_user_profile')); return Response.json({id:owner,points_balance:0}) })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text}}])
+  assert.equal(res.code,200); assert.match(replies[0].messages[0].text,/功能已從 LINE 移除/)
+})
+test('stale or forged LINE saved-place buttons cannot write', async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, u=>{assert.ok(u.pathname.endsWith('/get_line_user_profile')); return Response.json({id:owner,points_balance:0})})
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('postback'),postback:{data:`action=save_personal_place&place=ChIJtest123&at=${Date.now()}&sig=bad`}}])
+  assert.equal(res.code,200); assert.match(replies[0].messages[0].text,/過期或帳號已變更/)
+})
 test('a fresh LINE worker restores stored choices before showing the cost confirmation',async t=>{
   config(t)
   const freshOwner='33333333-3333-4333-8333-333333333333',replies=[]

@@ -1,5 +1,5 @@
 
-import { matchForecastPeriod } from './_lib/weather-parsing.js'
+import { matchForecastPeriod, normalizeCwaCounty } from './_lib/weather-parsing.js'
 import { consumeApiRateLimit, getRequestClientKey } from './_lib/request-guards.js'
 
 type VercelRequest = {
@@ -74,7 +74,7 @@ export default async function handler(
     res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=300, stale-while-revalidate=300')
     const params = new URLSearchParams({
       Authorization: apiKey,
-      LocationName: location,
+      locationName: normalizeCwaCounty(location),
     })
 
     const url =
@@ -90,7 +90,9 @@ export default async function handler(
     }
 
     const data = (await response.json()) as CwaResponse
-    const place = data.records?.location?.[0]
+    const place = data.records?.location?.find((candidate) =>
+      normalizeCwaCounty(candidate.locationName) === normalizeCwaCounty(location),
+    )
 
     if (data.success !== 'true' || !place) {
       res.status(404).json({
@@ -118,11 +120,11 @@ export default async function handler(
       endTime: period.endTime,
       weather: period.parameter?.parameterName ?? '',
       rainProbability:
-        findMatchingPeriod(pop?.time, period)?.elementValue?.[0]?.value ?? '',
+        findMatchingPeriod(pop?.time, period)?.parameter?.parameterName ?? findMatchingPeriod(pop?.time, period)?.elementValue?.[0]?.value ?? '',
       minTemperature:
-        findMatchingPeriod(minT?.time, period)?.elementValue?.[0]?.value ?? '',
+        findMatchingPeriod(minT?.time, period)?.parameter?.parameterName ?? findMatchingPeriod(minT?.time, period)?.elementValue?.[0]?.value ?? '',
       maxTemperature:
-        findMatchingPeriod(maxT?.time, period)?.elementValue?.[0]?.value ?? '',
+        findMatchingPeriod(maxT?.time, period)?.parameter?.parameterName ?? findMatchingPeriod(maxT?.time, period)?.elementValue?.[0]?.value ?? '',
       comfort:
         findMatchingPeriod(ci?.time, period)?.parameter?.parameterName ?? '',
     }))

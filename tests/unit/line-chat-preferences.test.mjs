@@ -44,6 +44,7 @@ test('SQL persists short-lived choices, rejects stale events, and restricts acce
 test('chat shortcuts point to real existing routes on the configured origin', () => {
   const items = buildQuickAccessMessage('https://trip.example').quickReply.items
   const uris = items.flatMap(item => item.action.type === 'uri' ? [item.action.uri] : [])
-  assert.deepEqual(uris, ['https://trip.example/recent', 'https://trip.example/favorites',
-    'https://trip.example/my-places', 'https://trip.example/community', 'https://trip.example/'])
+  assert.deepEqual(uris, ['https://trip.example/community'])
+  assert.deepEqual(items.filter(item => item.action.type === 'message').map(item => item.action.text),
+    ['開始排行程', '查詢點數', '最近行程', '我的收藏', '我的地點'])
 })

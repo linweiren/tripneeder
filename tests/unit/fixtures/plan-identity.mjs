@@ -31,7 +31,7 @@ export function identityFixture() {
 // falling through to a live service; the production handler and final gates run.
 export function mockGeneration(t, f, initial, refill = (ids) => f.plans.filter(p => ids.includes(p.type)), options = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: FIXED_NOW })
-  const calls = { ai: [], routes: [], points: 0, places: 0, searchOrigins: [], generations: new Map() }
+  const calls = { ai: [], routes: [], points: 0, places: 0, savedPlaceReads: 0, searchOrigins: [], generations: new Map() }
   const places = f.candidates.allCandidates.map(c => ({
     id: c.placeId, displayName: { text: c.name }, formattedAddress: c.address,
     location: { latitude: c.lat, longitude: c.lng },
@@ -59,7 +59,7 @@ export function mockGeneration(t, f, initial, refill = (ids) => f.plans.filter(p
         else if (target.pathname.includes('/rpc/')) payload = null
         else if (target.pathname.endsWith('/profiles')) payload = options.persona ?? {}
         else if (target.pathname.endsWith('/personalization_events')) payload = options.preferenceEvents ?? []
-        else if (target.pathname.endsWith('/user_saved_places')) payload = (options.personalPlaceIds ?? []).map(place_id => ({ place_id }))
+        else if (target.pathname.endsWith('/user_saved_places')) { calls.savedPlaceReads++; payload = (options.personalPlaceIds ?? []).map(place_id => ({ place_id })) }
         else throw new Error(`Unexpected mock Supabase URL: ${target}`)
       } else if (target.hostname === 'places.googleapis.com') {
         calls.places++

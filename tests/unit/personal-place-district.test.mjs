@@ -6,7 +6,7 @@ import { taiwanDistrictKey, rememberPersonalPlaceDistrict, prioritizePersonalDet
 
 process.env.GOOGLE_PLACES_API_KEY = 'offline-fixture'
 process.env.NODE_ENV = 'production'
-const places = await import('../../api/_lib/google-places.ts')
+const places = await import('../../api/_lib/google-places-replacement.ts')
 const { ensureMealStopForTrip } = await import('../../api/generate-trip.ts')
 
 test('district keys compare the city and district using both trip input and postal addresses', () => {

@@ -6,7 +6,6 @@ import { ProxyTripPlanner } from '../../src/services/ai/proxyTripPlanner.ts'
 test('known insufficient candidate and timing errors have actionable user messages', () => {
   assert.match(getGenerationFailureMessage('目前這個時間窗附近沒有可驗證的候選'), /沒有足夠.*景點/)
   assert.match(getGenerationFailureMessage('目前起點 2 公里內沒有可驗證的候選'), /第一站/)
-  assert.match(getGenerationFailureMessage('必去地點無法全部安排，請延長行程時間。'), /延長行程時間/)
   assert.match(getGenerationFailureMessage('點數不足。請先儲值。'), /點數不足/)
   assert.equal(getGenerationFailureMessage('internal diagnostic secret'), '這次無法完成行程安排，請稍後再試。')
 })

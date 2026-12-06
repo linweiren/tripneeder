@@ -52,12 +52,10 @@ export type AnalysisSessionContextValue = {
     stops: Stop[],
     transportMode: TripPlan['transportMode'],
     transportSegments?: TransportSegment[],
-    refreshCoordinates?: boolean,
   ) => Promise<{
     transportSegments: TransportSegment[]
     totalTime: number
     routesFailed: boolean
-    stops?: Stop[]
   }>
 }
 

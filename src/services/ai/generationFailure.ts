@@ -1,6 +1,5 @@
 /** User-facing messages for known planning failures; provider diagnostics stay out of the page. */
 export function getGenerationFailureMessage(error: string): string {
-  if (/^(?:部分)?必去地點/.test(error)) return error
   if (error.startsWith('目前這個時間窗附近')) {
     return '目前時段附近沒有足夠可確認營業時間的景點，請調整時段或地點後再試。'
   }

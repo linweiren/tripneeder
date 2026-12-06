@@ -383,20 +383,16 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
       stops: Stop[],
       transportMode: TripPlan['transportMode'],
       transportSegments?: TransportSegment[],
-      refreshCoordinates?: boolean,
     ) => {
       const { accessToken } = await getSessionAuth()
       const response = await fetch('/api/recompute-routes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
-        body: JSON.stringify({ stops, transportMode, transportSegments, refreshCoordinates }),
+        body: JSON.stringify({ stops, transportMode, transportSegments }),
       })
 
       if (!response.ok) {
-        const data: unknown = await response.json().catch(() => null)
-        const message = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
-          ? data.error : '交通路線重算失敗，請稍後再試。'
-        throw new Error(message)
+        throw new Error('交通路線重算失敗，請稍後再試。')
       }
 
       return response.json()

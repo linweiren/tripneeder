@@ -4,7 +4,6 @@ import { useAuth } from '../../contexts/auth'
 import { supabase } from '../../services/auth/supabaseClient'
 import { resolvePersonalSearchOrigin } from '../../services/personalPlaces/personalSearchOrigin'
 import { PersonalPlaceFolders } from './PersonalPlaceFolders'
-import { removeRequiredPersonalPlaces } from '../../services/personalPlaces/requiredPersonalPlaces'
 import {
   parsePersonalPlaceSearchResults,
   type PersonalPlaceRecord,
@@ -185,7 +184,6 @@ export function PersonalPlacesSection() {
       return
     }
     setSavedPlaces((current) => current.filter((place) => place.placeId !== placeId))
-    removeRequiredPersonalPlaces(user.id, [placeId])
     setMessage('已從你的個人地點清單移除。')
   }
 
@@ -198,7 +196,6 @@ export function PersonalPlacesSection() {
       if (error) throw new Error('部分地點未能刪除，請稍後再試。')
       const deleted = new Set((data ?? []).map(row => row.place_id))
       setSavedPlaces(current => current.filter(place => !deleted.has(place.placeId)))
-      removeRequiredPersonalPlaces(user.id, [...deleted])
       if (deleted.size !== batch.length) throw new Error('部分地點未能刪除，請重新整理後再試。')
     }
   }

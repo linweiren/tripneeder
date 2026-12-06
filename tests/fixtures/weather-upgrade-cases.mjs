@@ -5,12 +5,20 @@ import { deduplicateAndValidateSharedTrips, getSharedPlanSignature, isShareableP
 
 const migrationRoot = new URL('../../supabase/migrations/', import.meta.url)
 export const allMigrations = readdirSync(migrationRoot).filter(x => /^\d.*\.sql$/.test(x)).sort().map(name => ({name, sql: readFileSync(new URL(name, migrationRoot), 'utf8')}))
-export const migrations = allMigrations.filter(x => /^0\d\d_/.test(x.name))
+export const migrations = allMigrations.filter(x => /^0(?:0\d|1\d)_/.test(x.name))
 export const rpcAclRepair = allMigrations.find(x => x.name.endsWith('_weather_rpc_execute_acl.sql'))
 const legacyManifest = JSON.parse(readFileSync(new URL('./weather-legacy/manifest.json', import.meta.url), 'utf8'))
 const oldSql = (ref, name) => readFileSync(new URL(`./weather-legacy/${legacyManifest[ref][name]}`, import.meta.url), 'utf8')
 const uid = n => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`
 export const bootstrap = `create schema auth; create table auth.users(id uuid primary key);
+create schema storage;
+create table storage.buckets(id text primary key, name text not null, public boolean not null default false,
+  file_size_limit bigint, allowed_mime_types text[]);
+create table storage.objects(id uuid primary key default gen_random_uuid(), bucket_id text not null references storage.buckets(id),
+  name text not null, unique(bucket_id, name));
+grant usage on schema storage to anon,authenticated,service_role;
+grant select,insert,delete on storage.objects to anon,authenticated;
+alter table storage.objects enable row level security;
 create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb $$;
 create function auth.uid() returns uuid language sql stable as $$ select (auth.jwt()->>'sub')::uuid $$;
 grant usage on schema public,auth to anon,authenticated,service_role;
@@ -78,7 +86,15 @@ export async function runWeatherUpgradeCases(run, fresh) {
     const db=await fresh()
     try {
       await setup(db,0)
-      for(const f of allMigrations) await apply(db,f.sql)
+      for(const f of allMigrations) {
+        if (f.name.startsWith('023_')) {
+          // Broad default table grants intentionally violate migration 023's guard.
+          // Verify that it rejects them before preparing a safe LINE binding setup.
+          await assert.rejects(apply(db, f.sql), /Unsafe LINE ID write permissions/)
+          await db.query('revoke insert, update on public.profiles from anon, authenticated')
+        }
+        await apply(db,f.sql)
+      }
       await users(db,2)
       assert.ok((await db.query("select to_regclass('public.trip_generations') as name")).rows[0].name)
       await auth(db,uid(1),"select consume_points_for_analysis(20,'integrated')")

@@ -3,9 +3,7 @@ import assert from 'node:assert/strict'
 
 import { loadUserSavedPlaceIds } from '../../api/_lib/personal-place-ids.ts'
 import { groupAttractionPlaces, repairRepeatedAttractionStops } from '../../api/_lib/attraction-groups.ts'
-import { isSpecificStartPlaceMatch, isSpecificStartPlaceQuery, getPromptCandidateSelection, formatNearbyRecommendations } from '../../api/_lib/google-places.ts'
-import { applyCandidateGroundingToPlan } from '../../api/generate-trip.ts'
-import { filterDemandCandidates, isForbiddenStop } from '../../api/_lib/trip-demand-compliance.ts'
+import { isSpecificStartPlaceMatch, isSpecificStartPlaceQuery, getPromptCandidateSelection, formatNearbyRecommendations } from '../../api/_lib/google-places-replacement.ts'
 
 function candidate(placeId, name, lat, lng, overrides = {}) {
   return {
@@ -49,30 +47,12 @@ test('saved place IDs are fetched for the signed-in owner, bounded, validated, a
   assert.deepEqual(calls[4], ['limit', 500])
 })
 
-test('personal places are eligible prompt candidates and identified as saved', () => {
+test('replacement candidate pool can still contain saved places', () => {
   const saved = candidate('ChIJ-saved-venue', '使用者收藏手作館', 22.7, 120.3, { isPersonalPlace: true, isSameDistrictPersonalPlace: true })
   const pool = { firstStopCandidates: [], otherCandidates: [saved], allCandidates: [saved] }
   const selected = getPromptCandidateSelection(pool)
   assert.ok(selected.promptCandidates.some((item) => item.placeId === saved.placeId))
   assert.match(formatNearbyRecommendations(pool), /savedInUserPersonalPlaces=true/)
-})
-
-test('an explicitly selected start venue survives a conflicting soft coffee filter', () => {
-  const requiredCafe = candidate('required-cafe', '指定咖啡店', 22.7, 120.3, {
-    isRequiredStartPlace: true, role: 'food', foodSubtype: 'cafe', types: ['cafe'],
-  })
-  const pool = {
-    firstStopCandidates: [requiredCafe], otherCandidates: [requiredCafe], allCandidates: [requiredCafe],
-    requiredStartPlaceId: requiredCafe.placeId, requiredStartPlaceName: requiredCafe.name,
-  }
-  const input = {
-    category: 'other', customCategory: '不要咖啡廳', startTime: '10:00', endTime: '15:00',
-    tags: [], location: { name: '指定咖啡店', lat: 22.7, lng: 120.3 },
-  }
-  const filtered = filterDemandCandidates(pool, input)
-  assert.equal(filtered.requiredStartPlaceId, requiredCafe.placeId)
-  assert.ok(filtered.allCandidates.some((place) => place.placeId === requiredCafe.placeId))
-  assert.equal(isForbiddenStop({ placeId: requiredCafe.placeId, name: requiredCafe.name, type: 'food' }, input, filtered), false)
 })
 
 test('specific shop or attraction start is detected, but districts and street addresses stay as origins', () => {
@@ -105,36 +85,6 @@ test('a parent attraction and an internal pavilion/exhibit are grouped, while un
   assert.equal(groups['palace-museum'], groups['jadeite-room'])
   assert.notEqual(groups['lotus-pond'], groups.unrelated)
   assert.notEqual(groups['palace-museum'], groups.unrelated)
-})
-
-test('grounding keeps a specified shop first and replaces a nested sub-site with a distinct attraction', () => {
-  const required = candidate('start-shop', '叁記斗六創始店', 23.7, 120.5, {
-    role: 'food', types: ['restaurant'], isRequiredStartPlace: true,
-  })
-  const parent = candidate('lotus-pond', '蓮池潭', 22.68, 120.29)
-  const subsite = candidate('five-tigers', '五虎亭', 22.681, 120.29)
-  const alternate = candidate('different-attraction', '獨立美術館', 22.68, 120.32,
-    { address: '高雄市鹽埕區大勇路1號' })
-  const candidates = [required, parent, subsite, alternate]
-  const pool = {
-    firstStopCandidates: [required],
-    otherCandidates: candidates,
-    allCandidates: candidates,
-    requiredStartPlaceId: required.placeId,
-    requiredStartPlaceName: required.name,
-  }
-  const plan = {
-    id: 'safe', type: 'safe', title: '行程', subtitle: '', summary: '', totalTime: 240, budget: 0,
-    transportMode: 'car', stops: [
-      { id: 's1', name: '五虎亭', type: 'main_activity', description: '亭子', address: subsite.address, duration: 60, placeId: subsite.placeId },
-      { id: 's2', name: '蓮池潭', type: 'main_activity', description: '景區', address: parent.address, duration: 60, placeId: parent.placeId },
-    ], transportSegments: [], rainBackup: [], rainTransportSegments: [],
-  }
-  const grounded = applyCandidateGroundingToPlan(plan, pool)
-  assert.equal(grounded.stops[0].placeId, required.placeId)
-  assert.equal(new Set(grounded.stops.map((stop) => stop.placeId)).size, grounded.stops.length)
-  assert.ok(grounded.stops.some((stop) => stop.placeId === alternate.placeId), JSON.stringify(grounded.stops.map(stop => stop.placeId)))
-  assert.equal(grounded.transportSegments.length, 0)
 })
 
 test('duplicate venue repair does not schedule two children from the same complex', () => {

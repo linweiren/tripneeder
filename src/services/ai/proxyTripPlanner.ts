@@ -217,7 +217,6 @@ async function recoverGeneration(request: GenerateTripPlansRequest, originalErro
     }
     if (generation.status === 'failed') {
       if (originalError instanceof GenerationPlanUnavailableError) throw originalError
-      if (originalError instanceof Error && /^必去地點/.test(originalError.message)) throw originalError
       throw new Error('這次生成未完成，請使用重試按鈕繼續原生成紀錄。')
     }
     if (generation.status === 'running' && generation.retryable) return null

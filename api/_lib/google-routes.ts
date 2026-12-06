@@ -10,7 +10,7 @@ export async function getRouteInfo(
   from: Stop,
   to: Stop,
   mode: TransportMode,
-): Promise<{ routeInfo: { durationMinutes?: number; durationSeconds?: number; distanceMeters?: number } | null; apiFailed: boolean }> {
+): Promise<{ routeInfo: { durationMinutes?: number; distanceMeters?: number } | null; apiFailed: boolean }> {
   const apiKey = process.env.GOOGLE_PLACES_API_KEY
   if (
     !apiKey ||
@@ -69,7 +69,6 @@ export async function getRouteInfo(
     return {
       routeInfo: {
         durationMinutes: parseGoogleDurationToMinutes(route.duration),
-        durationSeconds: parseGoogleDurationSeconds(route.duration),
         distanceMeters: route.distanceMeters,
       },
       apiFailed: false,
@@ -141,13 +140,7 @@ function parseGoogleDurationToMinutes(duration?: string) {
   return Math.max(1, Math.round(seconds / 60))
 }
 
-function parseGoogleDurationSeconds(duration?: string) {
-  if (typeof duration !== 'string' || !/^\d+(?:\.\d+)?s$/.test(duration)) return undefined
-  const seconds = Number(duration.slice(0, -1))
-  return Number.isFinite(seconds) ? seconds : undefined
-}
-
-export function estimateSegmentDuration(from: Stop, to: Stop, mode: TransportMode, options?: { allowLonger: boolean }) {
+export function estimateSegmentDuration(from: Stop, to: Stop, mode: TransportMode) {
   const distanceKm = getStopDistanceKm(from, to)
 
   if (distanceKm === null) {
@@ -166,8 +159,7 @@ export function estimateSegmentDuration(from: Stop, to: Stop, mode: TransportMod
   }
   const minutes = Math.round((distanceKm / speedByMode[mode]) * 60 + bufferByMode[mode])
 
-  return clamp(minutes, mode === 'public_transit' ? 12 : 8,
-    options?.allowLonger ? 1440 : mode === 'public_transit' ? 55 : 45)
+  return clamp(minutes, mode === 'public_transit' ? 12 : 8, mode === 'public_transit' ? 55 : 45)
 }
 
 function getStopDistanceKm(from: Stop, to: Stop) {
@@ -242,7 +234,6 @@ export async function repairTransportSegments(
   segments: TransportSegment[],
   stops: Stop[],
   fallbackMode: TransportMode,
-  options?: { allowLongerEstimates: boolean },
 ): Promise<{ segments: TransportSegment[]; routesFailed: boolean }> {
   const expectedLength = Math.max(stops.length - 1, 0)
   let routesFailed = false
@@ -252,25 +243,13 @@ export async function repairTransportSegments(
       const existing = segments[index]
       const mode = existing?.mode ?? fallbackMode
       const { routeInfo, apiFailed } = await getRouteInfo(stops[index], stops[index + 1], mode)
-      const hasDuration = typeof routeInfo?.durationMinutes === 'number' &&
-        Number.isFinite(routeInfo.durationMinutes) && routeInfo.durationMinutes > 0
 
-      if (apiFailed || !hasDuration) {
+      if (apiFailed || !routeInfo) {
         routesFailed = true
       }
 
       const duration =
-        hasDuration ? routeInfo!.durationMinutes! :
-          estimateSegmentDuration(stops[index], stops[index + 1], mode,
-            options?.allowLongerEstimates ? { allowLonger: true } : undefined)
-      const straightLineKm = !hasDuration && options?.allowLongerEstimates
-        ? getStopDistanceKm(stops[index], stops[index + 1]) : null
-      const label = buildTransportLabel(
-        mode,
-        existing?.publicTransitType,
-        hasDuration ? routeInfo?.distanceMeters : undefined,
-        !hasDuration,
-      )
+        routeInfo?.durationMinutes ?? estimateSegmentDuration(stops[index], stops[index + 1], mode)
 
       return {
         fromStopId: stops[index].id,
@@ -278,7 +257,12 @@ export async function repairTransportSegments(
         mode,
         publicTransitType: existing?.publicTransitType,
         duration,
-        label: straightLineKm === null ? label : `${label}・直線距離約 ${formatDistance(straightLineKm * 1000)}`,
+        label: buildTransportLabel(
+          mode,
+          existing?.publicTransitType,
+          routeInfo?.distanceMeters,
+          !routeInfo, // isEstimated if no routeInfo returned
+        ),
       }
     }),
   )

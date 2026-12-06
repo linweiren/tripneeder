@@ -4,7 +4,7 @@ import https from 'node:https'
 import { EventEmitter } from 'node:events'
 
 process.env.GOOGLE_PLACES_API_KEY = 'offline-test-only'
-const { searchPersonalLibraryPlaces, refreshPersonalLibraryPlaces } = await import('../../api/_lib/google-places.ts')
+const { searchPersonalLibraryPlaces, refreshPersonalLibraryPlaces } = await import('../../api/_lib/google-places-replacement.ts')
 
 function mockPlaces(t, responseForRequest) {
   const requests = []

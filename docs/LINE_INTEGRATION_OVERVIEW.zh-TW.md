@@ -80,9 +80,9 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 | 聊天規劃 | 文字快捷回覆、位置分享、費用確認、取消；時長與交通暫存 15 分鐘 | 資料庫 migration 套用後可跨執行個體讀取；資料庫未更新時仍使用記憶體退路。確認卡可再調整，不依賴暫存作為扣點憑證 |
 | 行程結果 | Flex 圖文卡、三套方案、雨天備案、網站恢復快照 | LINE 卡目前只顯示「天氣請至網站查看即時預報」提示，並未附上實際區域天氣／降雨數值 |
 | 點數 | 可輸入「查詢點數」；生成成功後扣 20 點 | 不足時導向網站點數中心；LINE 尚未提供交易明細或點數購買流程 |
-| 收藏／我的地點／分享社群 | 網站已有收藏、個人地點、旅人分享等入口 | 沒有發現 LINE 聊天端呼叫這些能力的功能 |
-| 目前天氣與空品 | 網站首頁已有天氣儀表板；行程細節有天氣卡 | LINE 尚未整合目前天氣、短時降雨或空氣品質；行程卡也未顯示即時天氣 |
-| 快捷選單／LIFF | 聊天中輸入「功能選單」顯示快捷回覆；未見 LIFF SDK 或 Rich Menu 管理程式 | 固定底部 Rich Menu 與 LIFF 需另行設定／實作：[Rich Menu](https://developers.line.biz/en/docs/messaging-api/using-rich-menus/)、[LIFF](https://developers.line.biz/en/docs/liff/overview/) |
+| 收藏／我的地點／分享社群 | 最近行程、收藏及地點清單可在聊天室查看；輸入「搜尋地點 關鍵字」可選擇加入 | 地點先存入未分類；旅人分享仍前往網站；僅讀取已綁定會員的雲端資料 |
+| 天氣與個人偏好 | 已移除 LINE 查詢與設定入口 | 網站上的天氣儀表板和個人偏好維持原有功能 |
+| 快捷選單／LIFF | 提供六格 Rich Menu 與快捷回覆 | 新版需先部署 webhook 再更新測試帳號選單；LIFF 尚未整合：[Rich Menu](https://developers.line.biz/en/docs/messaging-api/using-rich-menus/)、[LIFF](https://developers.line.biz/en/docs/liff/overview/) |
 | Webhook 重送 | 程式使用 `webhookEventId` 產生穩定生成識別，生成付款流程設計冪等 | LINE 可重送 webhook，且可能改變事件順序；部署 Console 的 redelivery 設定及端到端驗收仍要確認：[Webhook 接收與重送](https://developers.line.biz/en/docs/messaging-api/receiving-messages/) |
 
 **正式上線前的重點驗收：** 真實帳號登入、連接、解除與跨帳號拒絕；LINE Verify／Webhook 原始簽章驗證；一筆成功生成及重送不重複扣點；結果卡可由原帳號恢復；低點數與 LINE API 失敗時的訊息正確；確認 Vercel 同步生成耗時及 webhook redelivery 行為。安全交接文件也明確記錄這些外部人工驗收尚未完成，因此此報告不把它們描述成已在線上驗證。
@@ -93,8 +93,8 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 
 ### 優先做：LINE 快速入口與狀態查詢
 
-- 設 Rich Menu：開始排行程、查看點數、最近行程、我的收藏、旅人分享、天氣／空品、帳號連接／解除。
-- 已新增「查詢點數」及「功能選單」快捷回覆；最近行程、收藏、我的地點、旅人分享與天氣先以網站連結開啟。
+- 新版 Rich Menu 提供排行程、點數、最近行程、收藏、我的地點及旅人分享。
+- 最近行程、收藏與我的地點直接在 LINE 顯示；旅人分享開啟網站。
 - 連接後顯示簡單帳號狀態；未連接時只引導綁定，不洩漏會員資料。
 
 ### 第二階段：讓 LINE 行程卡更有用
@@ -112,9 +112,22 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 ## 建議優先順序
 
 1. 先完成外部部署驗收與失敗訊息／Webhook 重送核對。
-2. 增加 Rich Menu，將既有網站入口整合成 LINE 導航。
+2. 驗收 Rich Menu，並按需求擴充既有網站入口。
 3. 將真實區域天氣與短時降雨放進結果卡。
 4. 增加點數、最近行程、收藏查詢等低風險查詢功能。
 5. 再評估收藏／分享互動、通知與 LIFF 迷你介面。
 
-這份文件是依目前工作區 source 與既有安全交接文件整理；不是對 Vercel、LINE Developers 或正式 Supabase 的即時設定檢查。
+## 圖文選單設定
+
+先確認已套用 `023_line_account_binding.sql`、`024_line_save_personal_place.sql`，其中 024 僅供已驗證綁定的 LINE 使用者新增自己的地點；新增資料仍遵守原本 500 筆上限。未套用 024 時無法在 LINE 加入新地點。
+
+`docs/line-rich-menu.png` 為 2500 × 1686 圖片，頂部吉祥物及標題區連往網站首頁，下方保留六個功能；`scripts/line-rich-menu.mjs` 透過 LINE Messaging API 設定。先部署支援新版按鈕的 webhook，確認 `.env.local` 中的 `LINE_CHANNEL_ACCESS_TOKEN` 是目標帳號的 token，再於專案目錄執行（請自行替換帳號 ID 和網站網址）：
+
+```powershell
+node scripts/line-rich-menu.mjs inspect '@官方帳號ID' https://網站網域
+node scripts/line-rich-menu.mjs apply '@官方帳號ID' https://網站網域
+```
+
+若已存在預設選單，先用 `inspect` 查詢目前 ID，再把該 ID 放在 `apply` 最後作為取代參數。工具會核對帳號與舊選單 ID，舊選單不會被刪除；圖片上傳失敗也不會啟用未完成的選單。官方帳號管理後台或個別使用者的選單可能有不同優先順序，需在手機 LINE 實測。`scripts/create-line-rich-menu-image.ps1` 可在 Windows PowerShell 7 重新產生圖片。
+
+這份文件主要依工作區 source 與既有安全交接文件整理；部署狀態仍應實際確認。

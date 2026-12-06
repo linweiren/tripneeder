@@ -26,9 +26,6 @@ import {
 import { AppSelect, type AppSelectOption } from '../components/ui/AppSelect'
 import { GenerationPreviewContent } from '../components/GenerationPreviewContent'
 import { getGenerationDisplayStyles, getTripPlanDisplayLabel } from '../utils/tripPlanDisplay'
-import { clearRequiredPersonalPlaces, readRequiredPersonalPlaces, readRequiredPlaceNames, writeRequiredPlaceNames } from '../services/personalPlaces/requiredPersonalPlaces'
-import { parsePersonalPlaceSearchResults } from '../services/personalPlaces/personalPlaceData'
-import { MAX_REQUIRED_PERSONAL_PLACES } from '../services/ai/generationInput'
 import { getGenerationFailureMessage } from '../services/ai/generationFailure'
 import mascotError from '../assets/mascot/mascot-error.webp'
 import mascotMapReference from '../assets/mascot/mascot-map-reference.webp'
@@ -149,37 +146,6 @@ export function HomePage() {
   } = useAnalysisSession()
   const { user } = useAuth()
   const dialog = useDialog()
-  const [requiredPlacesCleared, setRequiredPlacesCleared] = useState(false)
-  const requiredPlaceCount = user && !requiredPlacesCleared ? readRequiredPersonalPlaces(user.id).length : 0
-  const [showRequiredPlaces, setShowRequiredPlaces] = useState(false)
-  const [requiredNames, setRequiredNames] = useState<Record<string, string>>({})
-
-  async function toggleRequiredPlaces() {
-    const opening = !showRequiredPlaces
-    setShowRequiredPlaces(opening)
-    if (!opening || !user) return
-    const ids = readRequiredPersonalPlaces(user.id)
-    const names = readRequiredPlaceNames(user.id)
-    setRequiredNames(names)
-    const missing = ids.filter(id => !names[id])
-    if (!missing.length || !supabase) return
-    try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) return
-      for (let index = 0; index < missing.length; index += 20) {
-        const response = await fetch('/api/user-places', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-          body: JSON.stringify({ action: 'refresh', placeIds: missing.slice(index, index + 20) }),
-        })
-        if (!response.ok) continue
-        for (const place of parsePersonalPlaceSearchResults(await response.json(), 20)) names[place.placeId] = place.name
-      }
-      writeRequiredPlaceNames(user.id, names)
-      setRequiredNames({ ...names })
-    } catch { /* A missing name is only a display issue; do not change the selection. */ }
-  }
-
   const [input, setInput] = useState<TripInput>(initialInput)
   const [duration, setDuration] = useState<number | null>(null)
   const [useCurrentLocation, setUseCurrentLocation] = useState(true)
@@ -558,7 +524,7 @@ export function HomePage() {
       return
     }
 
-    const currentInput = { ...input, requiredPersonalPlaceIds: readRequiredPersonalPlaces(user.id) }
+    const currentInput = { ...input }
 
     // Logic: If no location is set, try to auto-locate first
     const hasLocationData = 
@@ -624,16 +590,9 @@ export function HomePage() {
       return
     }
 
-    const selectedRequired = readRequiredPersonalPlaces(user.id)
-    if (selectedRequired.length > MAX_REQUIRED_PERSONAL_PLACES) {
-      setFormError(`必去地點最多選擇 ${MAX_REQUIRED_PERSONAL_PLACES} 個，請清除後重新選擇。`)
-      return
-    }
-    const useRequiredPlacesAsOrigin = selectedRequired.length > 0 && (useCurrentLocation || !input.location.name.trim())
-    const currentInput = { ...input, location: { ...input.location }, requiredPersonalPlaceIds: selectedRequired,
-      useRequiredPlacesAsOrigin }
+    const currentInput = { ...input, location: { ...input.location } }
     const hasLocationData = hasTripLocation(currentInput.location)
-    const canLocateAfterConfirmation = (useCurrentLocation || useRequiredPlacesAsOrigin) && !hasLocationData
+    const canLocateAfterConfirmation = useCurrentLocation && !hasLocationData
 
     if (!hasLocationData && !canLocateAfterConfirmation) {
       setFormError('無法取得目前位置，請改用手動輸入地點。')
@@ -671,22 +630,8 @@ export function HomePage() {
 
     const finalInput = { ...currentInput, location: { ...currentInput.location } }
     if (!hasTripLocation(finalInput.location)) {
-      let autoLocation: TripLocation | null = null
-      if (useRequiredPlacesAsOrigin && selectedRequired.length > 1 && navigator.geolocation) {
-        setIsLocating(true)
-        try {
-          const position = await getBestAvailablePosition({ returnFirstUsable: true })
-          autoLocation = { name: '', lat: position.coords.latitude, lng: position.coords.longitude }
-        } catch {
-          // A location is optional; the server will use selection order if unavailable.
-        } finally { setIsLocating(false) }
-      } else if (!useRequiredPlacesAsOrigin) {
-        autoLocation = await handleLocatePreferred()
-      }
+      const autoLocation: TripLocation | null = await handleLocatePreferred()
       if (!autoLocation) {
-        if (useRequiredPlacesAsOrigin) {
-          finalInput.location = { name: '必去地點' }
-        } else {
         console.debug('[trip-location-source]', {
           at: new Date().toISOString(),
           source: 'fallback blocked',
@@ -694,7 +639,6 @@ export function HomePage() {
         setFormError('無法取得目前位置，請改用手動輸入地點。')
         setShowAdvanced(true)
         return
-        }
       } else {
         finalInput.location = autoLocation
       }
@@ -752,7 +696,7 @@ export function HomePage() {
   void handleLocate
   void startAnalysisLegacy
 
-  if (session?.status === 'success' && requiredPlaceCount === 0 && !requiredPlacesCleared) {
+  if (session?.status === 'success') {
     return <Navigate to={session.lastRoute} replace />
   }
 
@@ -1024,19 +968,6 @@ export function HomePage() {
 
                 {formError ? <p className="form-error" style={{ marginBottom: '16px' }}>{formError}</p> : null}
 
-                {requiredPlaceCount > 0 ? <div className="home-required-places">
-                  <button type="button" className="community-detail-button" aria-expanded={showRequiredPlaces} onClick={() => void toggleRequiredPlaces()}>
-                    已指定 {requiredPlaceCount} 個必去地點 {showRequiredPlaces ? '▲' : '▼'}
-                  </button>
-                  <button type="button" className="community-detail-button" onClick={() => {
-                    if (user) clearRequiredPersonalPlaces(user.id)
-                    setRequiredPlacesCleared(true)
-                  }}>清除</button>
-                  {showRequiredPlaces && user ? <ul className="home-required-place-list">
-                    {readRequiredPersonalPlaces(user.id).map((id, index) =>
-                      <li key={id}>{requiredNames[id] || `地點 ${index + 1}（名稱無法取得）`}</li>)}
-                  </ul> : null}
-                </div> : null}
                 <button
                   className="submit-button home-submit-button"
                   type="submit"

@@ -1,4 +1,4 @@
-import { getNearbyPlaceCandidates, resolveLocation } from './_lib/google-places.js'
+import { getNearbyPlaceCandidates, resolveLocation } from './_lib/google-places-replacement.js'
 import { createClient } from '@supabase/supabase-js'
 import { loadUserSavedPlaceIds, type SavedPlaceRowsClient } from './_lib/personal-place-ids.js'
 import { handleApiOptions, requireAuthenticatedUser } from './_lib/authenticated-user.js'

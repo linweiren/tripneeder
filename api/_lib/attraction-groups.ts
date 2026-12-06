@@ -9,7 +9,6 @@ export type AttractionPlaceSignal = {
   role?: string
   isRequiredStartPlace?: boolean
   isPersonalPlace?: boolean
-  isRequiredPersonalPlace?: boolean
   isSameDistrictPersonalPlace?: boolean
   score?: number
   rating?: number
@@ -239,7 +238,7 @@ function normalizeAddress(value = '') {
 }
 
 function compareAttractionRepresentative(left: AttractionPlaceSignal, right: AttractionPlaceSignal) {
-  for (const flag of ['isRequiredStartPlace', 'isRequiredPersonalPlace'] as const) {
+  for (const flag of ['isRequiredStartPlace'] as const) {
     const priority = Number(Boolean(right[flag])) - Number(Boolean(left[flag]))
     if (priority) return priority
   }

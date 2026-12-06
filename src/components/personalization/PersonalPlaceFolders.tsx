@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ExternalLink, Folder, FolderOpen, MapPin, Plus, Trash2 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
 import { useDialog } from '../../contexts/dialog'
 import { supabase } from '../../services/auth/supabaseClient'
 import { resolvePersonalSearchOrigin } from '../../services/personalPlaces/personalSearchOrigin'
 import { buildGoogleMapsSearchUrl, type PersonalPlaceRecord, type PersonalPlaceSearchResult } from '../../services/personalPlaces/personalPlaceData'
 import { filterPersonalFolder, placeCounty, type PersonalPlaceAssignment, type PersonalPlaceFolder } from '../../services/personalPlaces/personalPlaceFolders'
 import type { PlaceCoordinates } from '../../../api/_lib/personal-place-ranking'
-import { writeRequiredPersonalPlaces, writeRequiredPlaceNames } from '../../services/personalPlaces/requiredPersonalPlaces'
-import { MAX_REQUIRED_PERSONAL_PLACES } from '../../services/ai/generationInput'
 
 type Props = {
   userId: string
@@ -27,7 +24,6 @@ const ALL_PLACES = 'all-places'
 
 export function PersonalPlaceFolders({ userId, savedPlaces, details, isLoading, isRefreshing, searchOrigin, refreshPlaces, removePlace, removePlaces }: Props) {
   const dialog = useDialog()
-  const navigate = useNavigate()
   const [folders, setFolders] = useState<PersonalPlaceFolder[]>([])
   const [assignments, setAssignments] = useState<PersonalPlaceAssignment[]>([])
   const [activeFolder, setActiveFolder] = useState<string | null>(null)
@@ -243,25 +239,6 @@ export function PersonalPlaceFolders({ userId, savedPlaces, details, isLoading, 
     } finally { setBusy(false) }
   }
 
-  function useCheckedForTrip() {
-    if (!checkedPlaces.length) return
-    if (checkedPlaces.length > MAX_REQUIRED_PERSONAL_PLACES) {
-      setError(`行程必去地點最多選擇 ${MAX_REQUIRED_PERSONAL_PLACES} 個，請取消多餘的勾選。`)
-      return
-    }
-    setError('')
-    try {
-      writeRequiredPersonalPlaces(userId, checkedPlaces.map(place => place.placeId))
-      writeRequiredPlaceNames(userId, Object.fromEntries(checkedPlaces.flatMap(place => {
-        const name = details.get(place.placeId)?.name
-        return name ? [[place.placeId, name]] : []
-      })))
-      navigate('/')
-    } catch {
-      setError('無法儲存本次必去地點，請檢查瀏覽器儲存設定。')
-    }
-  }
-
   async function selectDistance(value: string) {
     const requestId = ++locationRequest.current
     setError('')
@@ -331,7 +308,6 @@ export function PersonalPlaceFolders({ userId, savedPlaces, details, isLoading, 
                   </select>
                   <button type="button" className="community-detail-button" disabled={busy || !bulkTarget || !checkedPlaces.length} onClick={() => void moveChecked()}>移動</button></> : null}
                 <button type="button" className="community-detail-button" disabled={busy || !checkedPlaces.length} onClick={() => void deleteChecked()}>刪除所選</button>
-                <button type="button" className="community-hero-share-link" disabled={busy || !checkedPlaces.length} onClick={useCheckedForTrip}>加入行程必去（最多 2 個）</button>
               </> : null}
             </div>
             {activeFolder !== UNCATEGORIZED && activeFolder !== ALL_PLACES ? <form className="personal-folder-edit" onSubmit={event => void renameFolder(event)}>

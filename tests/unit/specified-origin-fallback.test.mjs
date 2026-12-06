@@ -4,7 +4,7 @@ import { classificationInput, classificationPlace } from './fixtures/candidate-c
 import { mockIntegrationNetwork } from './fixtures/candidate-classification-integration.mjs'
 
 process.env.GOOGLE_PLACES_API_KEY = 'offline-test'
-const { getNearbyPlaceCandidates, formatNearbyRecommendations } = await import('../../api/_lib/google-places.ts')
+const { getNearbyPlaceCandidates, formatNearbyRecommendations } = await import('../../api/_lib/google-places-replacement.ts')
 
 for (const kind of ['unknown_hours', 'not_open_at_start', 'closed']) {
   test(`a specified venue with ${kind} falls back to verified nearby places`, async t => {
