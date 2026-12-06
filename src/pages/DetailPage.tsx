@@ -1189,7 +1189,7 @@ export function DetailPage() {
                       </span>
                     )}
                     
-                    <div
+                    {!isCommunityShared ? <div
                       className="stop-edit-actions"
                       data-candidate-menu-root={
                         replacingStopId === getStopId(stop, index) ? 'true' : undefined
@@ -1241,7 +1241,7 @@ export function DetailPage() {
                           onClose={() => setReplacingStopId(null)}
                         />
                       ) : null}
-                    </div>
+                    </div> : null}
                   </div>
                 </div>
                   </article>
