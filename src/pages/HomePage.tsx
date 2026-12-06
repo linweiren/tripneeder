@@ -36,7 +36,6 @@ import duration6hIcon from '../assets/mascot/6h.webp'
 import duration10hIcon from '../assets/mascot/10h.webp'
 import calendarIcon from '../assets/mascot/日曆.png'
 import CurrentWeatherDashboard from '../components/CurrentWeatherDashboard'
-import { LineAccountPanel } from '../components/LineAccountPanel'
 
 const categoryOptions: Array<{ value: TripCategory; label: string }> = [
   { value: 'date', label: '約會' },
@@ -1227,7 +1226,6 @@ export function HomePage() {
           </div>
         )}
       </form>
-      <LineAccountPanel />
     </section>
     {user ? <aside className="home-weather-sidebar"><CurrentWeatherDashboard key={user.id} userId={user.id} /></aside> : null}
     </div>

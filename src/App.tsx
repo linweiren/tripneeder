@@ -7,6 +7,7 @@ import { AuthProvider } from './contexts/AuthContext'
 import { DialogProvider } from './contexts/DialogContext'
 import { useAnalysisSession } from './contexts/analysisSession'
 import { useAuth } from './contexts/auth'
+import { LineConnectionStatus } from './components/LineConnectionStatus'
 import mascotMain from './assets/mascot/mascot-main.webp'
 import './App.css'
 
@@ -122,6 +123,7 @@ function AppLayout() {
             <span />
             <span />
           </button>
+          {user ? <LineConnectionStatus /> : null}
 
           {isMenuOpen ? (
             <nav id="main-menu" className="app-nav" aria-label="主要導覽">
