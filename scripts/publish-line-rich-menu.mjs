@@ -28,7 +28,7 @@ const rows = [
   { type: 'message', text: '查詢點數', label: '查詢點數' },
   { type: 'message', text: '最近行程', label: '最近行程' },
   { type: 'message', text: '我的收藏', label: '我的收藏' },
-  { route: '/my-places', label: '我的地點' },
+  { route: '/persona', label: '旅遊偏好' },
   { route: '/community', label: '旅人分享' },
 ]
 const body = {
