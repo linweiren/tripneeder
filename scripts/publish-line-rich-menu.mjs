@@ -24,12 +24,12 @@ const base = app.origin
 const menuUrl = (route = '') => `${base}${route}`
 
 const rows = [
-  { route: '/', label: '行程規劃' },
-  { route: '/my-places', label: '我的地點' },
+  { type: 'message', text: '開始排行程', label: '開始排行程' },
+  { type: 'message', text: '查詢點數', label: '查詢點數' },
+  { type: 'message', text: '最近行程', label: '最近行程' },
   { type: 'message', text: '我的收藏', label: '我的收藏' },
-  { type: 'message', text: '最近生成', label: '最近生成' },
+  { route: '/my-places', label: '我的地點' },
   { route: '/community', label: '旅人分享' },
-  { type: 'message', text: '點數管理', label: '點數管理' },
 ]
 const body = {
   size: { width: 2500, height: 1686 },
@@ -37,13 +37,13 @@ const body = {
   name: `TripNeeder 主選單 ${new Date().toISOString().slice(0, 10)}`,
   chatBarText: '開啟功能選單',
   areas: [
-    { bounds: { x: 0, y: 0, width: 2500, height: 230 }, action: { type: 'uri', label: '回到首頁', uri: menuUrl('/') } },
+    { bounds: { x: 0, y: 0, width: 2500, height: 422 }, action: { type: 'uri', label: '回到首頁', uri: menuUrl('/') } },
     ...rows.map((item, index) => ({
       bounds: {
         x: Math.floor((index % 3) * 2500 / 3),
-        y: 230 + Math.floor(Math.floor(index / 3) * (1686 - 230) / 2),
+        y: 422 + Math.floor(Math.floor(index / 3) * (1686 - 422) / 2),
         width: Math.floor((index % 3) === 2 ? 2500 - 2 * Math.floor(2500 / 3) : 2500 / 3),
-        height: Math.floor((1686 - 230) / 2),
+        height: Math.floor((1686 - 422) / 2),
       },
       action: item.type === 'message'
         ? { type: 'message', label: item.label, text: item.text }
