@@ -5059,45 +5059,19 @@
 }
 
 @media (max-width: 420px) {
-  .app-header {
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 7px;
-    padding-right: max(12px, env(safe-area-inset-right));
-    padding-left: max(12px, env(safe-area-inset-left));
-  }
-
   .menu-area {
-    gap: 4px;
+    gap: 6px;
   }
 
   .line-connection-status {
-    width: 34px;
     min-height: 34px;
-    justify-content: center;
-    gap: 0;
-    padding: 3px;
+    gap: 5px;
+    padding: 4px 8px 4px 4px;
   }
 
   .line-connection-status-icon {
-    width: 26px;
-    height: 26px;
-  }
-
-  .line-connection-status-copy,
-  .line-connection-chevron {
-    display: none;
-  }
-
-  .brand {
-    max-width: 100%;
-    font-size: clamp(20px, 6vw, 25px);
-    white-space: nowrap;
-  }
-
-  .auth-button {
-    min-height: 36px;
-    padding: 6px 9px;
-    font-size: 13px;
+    width: 24px;
+    height: 24px;
   }
 
   .line-connection-status-copy {
@@ -7346,4 +7320,34 @@
   .detail-weather-card { padding: .7rem; }
   .detail-weather-hours { gap: .2rem; }
   .detail-weather-hours li { font-size: .7rem; }
+}
+
+/* Keep the LINE status control from pushing the TripNeeder wordmark off-center on phones. */
+@media (max-width: 420px) {
+  .app-header {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 7px;
+  }
+
+  .menu-area { gap: 4px; }
+  .line-connection-status {
+    width: 34px;
+    min-height: 34px;
+    justify-content: center;
+    gap: 0;
+    padding: 3px;
+  }
+  .line-connection-status-icon { width: 26px; height: 26px; }
+  .line-connection-status-copy,
+  .line-connection-chevron { display: none; }
+  .brand {
+    max-width: 100%;
+    font-size: clamp(20px, 6vw, 25px);
+    white-space: nowrap;
+  }
+  .auth-button {
+    min-height: 36px;
+    padding: 6px 9px;
+    font-size: 13px;
+  }
 }
