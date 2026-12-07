@@ -35,8 +35,17 @@ export function updateGeneratedPlan(nextPlan: TripPlan) {
 }
 
 export function loadGeneratedPlans(): TripPlan[] {
-  const raw = sessionStorage.getItem(TRIP_PLANS_STORAGE_KEY)
-  try { return raw ? JSON.parse(raw) : [] } catch { return [] }
+  return loadGeneratedPlansSnapshot() ?? []
+}
+
+export function loadGeneratedPlansSnapshot(): TripPlan[] | null {
+  try {
+    const raw = sessionStorage.getItem(TRIP_PLANS_STORAGE_KEY)
+    const plans: unknown = raw ? JSON.parse(raw) : null
+    return Array.isArray(plans) ? plans : null
+  } catch {
+    return null
+  }
 }
 
 export function loadLastTripInput(): TripInput | null {

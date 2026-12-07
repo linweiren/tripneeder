@@ -61,7 +61,8 @@ function mocksFor(plans, session = { status: 'success' }, detailSource, search =
     '../contexts/auth': { useAuth: () => ({ user: null }) },
     '../contexts/dialog': { useDialog: () => ({}) },
     '../utils/tripPlanStorage': {
-      ...storage, loadGeneratedPlans: () => [...plans], loadLastTripInput: () => null,
+      ...storage, loadGeneratedPlans: () => [...plans], loadGeneratedPlansSnapshot: () => [...plans],
+      loadLastTripInput: () => null,
       loadPlanForDetail: () => plans.at(-1), loadInputForDetail: () => null,
     },
     '../utils/tripPlanDisplay': display,
@@ -90,6 +91,72 @@ function mocksFor(plans, session = { status: 'success' }, detailSource, search =
     '../components/GenerationPreviewContent': { GenerationPreviewContent },
   }
 }
+
+test('an orphaned results route replaces history without changing stored trips', t => {
+  const plan = planFor('safe')
+  const records = [{ id: 'record', plan, input: null, createdAt: '2026-10-30T00:00:00Z' }]
+  const storedRecords = new Map([
+    ['tripneeder.recentPlans.owner', JSON.stringify(records)],
+    ['tripneeder.favoritePlans.owner', JSON.stringify(records)],
+  ])
+  const sessionValues = new Map()
+  const writes = t.mock.fn(() => assert.fail('render must not change storage'))
+  for (const [name, values] of [['sessionStorage', sessionValues], ['localStorage', storedRecords]]) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      value: { getItem: key => values.get(key) ?? null, setItem: writes, removeItem: writes, clear: writes },
+    })
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original)
+      else delete globalThis[name]
+    })
+  }
+
+  const location = { pathname: '/results', search: '', hash: '' }
+  const navigate = t.mock.fn(() => null)
+  const mocks = mocksFor([plan], { status: 'success', lastRoute: '/results' })
+  mocks['react-router-dom'].useLocation = () => location
+  mocks['react-router-dom'].Navigate = navigate
+  mocks['../utils/tripPlanStorage'] = storage
+  const { ResultsPage } = loadComponent('src/pages/ResultsPage.tsx', mocks)
+  const render = () => renderToStaticMarkup(createElement(ResultsPage))
+  for (const value of [null, '{invalid JSON', '{"plans":[]}', 'null']) {
+    if (value === null) sessionValues.delete('tripneeder.generatedPlans')
+    else sessionValues.set('tripneeder.generatedPlans', value)
+    navigate.mock.resetCalls()
+    assert.equal(render(), '')
+    assert.deepEqual(navigate.mock.calls[0].arguments[0], { to: '/', replace: true })
+  }
+
+  sessionValues.delete('tripneeder.generatedPlans')
+  navigate.mock.resetCalls()
+  location.search = '?code=callback'
+  assert.match(render(), /這次沒有找到可用方案/)
+  location.search = ''
+  location.hash = '#callback'
+  assert.match(render(), /這次沒有找到可用方案/)
+  location.hash = ''
+
+  sessionValues.set('tripneeder.generatedPlans', '[]')
+  assert.match(render(), /這次沒有找到可用方案/)
+  sessionValues.set('tripneeder.generatedPlans', JSON.stringify([plan]))
+  assert.match(render(), /1 個專屬方案已為你準備好/)
+  assert.equal(navigate.mock.callCount(), 0)
+  assert.equal(writes.mock.callCount(), 0)
+  assert.deepEqual(storage.loadRecentTripRecords('owner'), records)
+  assert.deepEqual(storage.loadFavoriteTripRecords('owner'), records)
+})
+
+test('home stays on the planner with a previous successful route', t => {
+  const mocks = mocksFor([planFor('safe')], { status: 'success', lastRoute: '/results' })
+  const navigate = t.mock.fn(() => null)
+  mocks['react-router-dom'].Navigate = navigate
+  mocks['../components/ui/AppSelect'].AppSelect = () => null
+  const { HomePage } = loadComponent('src/pages/HomePage.tsx', mocks)
+  assert.match(renderToStaticMarkup(createElement(HomePage)), /home-page/)
+  assert.equal(navigate.mock.callCount(), 0)
+})
 
 for (const types of subsets) {
   test(`actual preview and results number visible ${types.join('/')} plans without gaps`, () => {

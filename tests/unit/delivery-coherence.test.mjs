@@ -110,11 +110,11 @@ test('actual results page announces and renders exactly the delivered number of 
   for (const count of [1, 2, 3]) {
     const mod = { exports: {} }
     const bridge = specifier => {
-      if (specifier === 'react-router-dom') return { useNavigate: () => () => {} }
+      if (specifier === 'react-router-dom') return { useNavigate: () => () => {}, useLocation: () => ({}) }
       if (specifier === '../contexts/analysisSession') return { useAnalysisSession: () => ({
         session: { status: 'success', warnings: count < 3 ? ['重複路線已合併顯示'] : [] },
       }) }
-      if (specifier === '../utils/tripPlanStorage') return { loadGeneratedPlans: () => allPlans.slice(0, count), loadLastTripInput: () => null }
+      if (specifier === '../utils/tripPlanStorage') return { loadGeneratedPlansSnapshot: () => allPlans.slice(0, count), loadLastTripInput: () => null }
       if (specifier === '../components/community/ShareTripButton') return { ShareTripButton: () => null }
       if (specifier === '../utils/tripTiming') return timing
       if (specifier === '../utils/tripPlanDisplay') return display

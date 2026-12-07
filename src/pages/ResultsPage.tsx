@@ -1,14 +1,13 @@
-import { useNavigate } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Car, Clock, MapPin, RotateCcw, Wallet } from 'lucide-react'
 import { useAnalysisSession } from '../contexts/analysisSession'
 import type { TransportMode, TripPlan } from '../types/trip'
-import { loadGeneratedPlans } from '../utils/tripPlanStorage'
+import { loadGeneratedPlansSnapshot, loadLastTripInput } from '../utils/tripPlanStorage'
 import { getPlanActualDuration } from '../utils/tripTiming'
 import { compareTripPlanStyles } from '../services/ai/tripPlanIdentity'
 import { getTripPlanDisplayLabel, getTripPlanDisplayTitle, getTripPlanDisplayWarning } from '../utils/tripPlanDisplay'
 import mascotComplete from '../assets/mascot/mascot-complete.webp'
 import mascotError from '../assets/mascot/mascot-error.webp'
-import { loadLastTripInput } from '../utils/tripPlanStorage'
 import { ShareTripButton } from '../components/community/ShareTripButton'
 
 const transportLabels: Record<TransportMode, string> = {
@@ -19,10 +18,15 @@ const transportLabels: Record<TransportMode, string> = {
 
 export function ResultsPage() {
   const navigate = useNavigate()
+  const { search, hash } = useLocation()
   const { session, resetAnalysisFlow, setFlowRoute, requestPlanDetails } =
     useAnalysisSession()
-  const tripInput = loadLastTripInput()
-  const plans = loadGeneratedPlans().sort(compareTripPlanStyles)
+  const snapshot = loadGeneratedPlansSnapshot()
+  if (snapshot === null && !search && !hash) {
+    return <Navigate to="/" replace />
+  }
+
+  const plans = snapshot?.sort(compareTripPlanStyles) ?? []
   const warnings = session?.status === 'success' ? (session.warnings ?? []) : []
 
   if (plans.length === 0) {
@@ -53,6 +57,7 @@ export function ResultsPage() {
     )
   }
 
+  const tripInput = loadLastTripInput()
   return (
     <section className="page results-page">
       <img

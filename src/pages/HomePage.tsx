@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { CheckCircle, ChevronRight, LoaderCircle, SlidersHorizontal } from 'lucide-react'
 import { useAuth } from '../contexts/auth'
 import { supabase } from '../services/auth/supabaseClient'
@@ -694,10 +694,6 @@ export function HomePage() {
 
   void handleLocate
   void startAnalysisLegacy
-
-  if (session?.status === 'success') {
-    return <Navigate to={session.lastRoute} replace />
-  }
 
   // 只有在還沒成功，且正在分析中或有錯誤時才顯示載入/錯誤畫面
   if (isAnalysisInProgress || analysisError) {

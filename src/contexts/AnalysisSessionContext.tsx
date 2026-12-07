@@ -1,6 +1,6 @@
 import { getPlanDetailStateKey } from '../utils/detailIdentity'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { tripPlanner } from '../services/ai'
 import { useAuth } from './auth'
 import { getPaidGeneration } from '../services/ai/proxyTripPlanner'
@@ -16,6 +16,7 @@ import type { TripInput } from '../types/trip'
 import {
   clearGeneratedTripFlow,
   loadGeneratedPlans,
+  loadGeneratedPlansSnapshot,
   loadInputForDetail,
   loadLastTripInput,
   loadPlanForDetail,
@@ -36,6 +37,11 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
   const ownerId = user?.id
   const navigate = useNavigate()
   const location = useLocation()
+  // Keep the startup decision through the results redirect and async auth initialization.
+  const [startedOnMissingResults] = useState(() =>
+    !location.search && !location.hash &&
+    Boolean(matchPath('/results', location.pathname)) && loadGeneratedPlansSnapshot() === null,
+  )
   const locationRef = useRef(location)
   const requestIdRef = useRef(0)
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -189,12 +195,13 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
     requestIdRef.current += 1
     abortControllerRef.current?.abort()
     setSession(null)
-    if (!ownerId) return
+    if (!ownerId || startedOnMissingResults) return
     const saved = loadAnalysisSession(ownerId)
     if (!saved) return
+    if (saved.status === 'success' && loadGeneratedPlans().length === 0) return
     if (saved.status === 'analyzing' && saved.generationId) void startAnalysis(saved.input, saved.generationId)
     else setSession(saved)
-  }, [isAuthLoading, ownerId, startAnalysis])
+  }, [isAuthLoading, ownerId, startAnalysis, startedOnMissingResults])
 
   const retryAnalysis = useCallback(async () => {
     if (!session) {
