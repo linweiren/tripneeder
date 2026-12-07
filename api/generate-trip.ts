@@ -315,6 +315,16 @@ async function generateTrip(req: VercelRequest, res: VercelResponse, lineId?: st
 async function runTripGeneration(req: VercelRequest, res: VercelResponse, request: GenerateTripPlansRequest,
   supabase: PointsSupabaseClient, userId: string, apiKey: string,
   complete: (response: GenerateTripPlansResponse) => Promise<GenerateTripPlansResponse>) {
+  // Keep historical request identity intact while excluding retired personal-place fields from planning.
+  request = { ...request, input: { ...request.input, location: { ...request.input.location } } }
+  const legacyPlaceholderOrigin = request.input.useRequiredPlacesAsOrigin &&
+    request.input.location.name === '必去地點' && !hasValidCoordinatePair(request.input.location.lat, request.input.location.lng)
+  delete request.input.requiredPersonalPlaceIds
+  delete request.input.useRequiredPlacesAsOrigin
+  if (legacyPlaceholderOrigin) {
+    res.status(422).json({ error: '原行程沒有可用的起點，請返回首頁重新選擇起點。' })
+    return
+  }
   // 若缺乏座標但有地名（手動輸入起點），先進行解析以補齊座標，否則搜尋會缺乏地理偏好
   let locationWarning = ''
   if (
@@ -1030,11 +1040,12 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
       if (finalResponse.plans.length === 0) {
         const noPlanMessage = buildNoAvailablePlansMessage(validationSummaries)
         const noPlanPayload = {
+          detail: noPlanMessage,
           reasons: formatValidationSummaryForLog(validationSummaries),
         }
         console.warn('[no-available-plans]', noPlanPayload)
         writeGenerateDebugLog('no-available-plans', noPlanPayload)
-        throw new Error(noPlanMessage)
+        throw new TripPlanUnavailableError('目前無法安排符合條件的行程，請嘗試延長行程時間、調整時段或更換地點。')
       }
 
       if (!finalResponse.warnings) finalResponse.warnings = []
@@ -1086,6 +1097,7 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
       )
       writeEvent({
         event: 'error',
+        ...(error instanceof TripPlanUnavailableError ? { code: 'no_feasible_plan' } : {}),
         message:
           error instanceof Error
             ? error.message
@@ -1128,6 +1140,8 @@ async function runTripGeneration(req: VercelRequest, res: VercelResponse, reques
     res.end()
   }
 }
+
+class TripPlanUnavailableError extends Error {}
 
 // Keep the AI skeleton outside response/schema fields and scoped to plan object lifetime.
 const originalActivitySkeletons = new WeakMap<TripPlan, Stop[]>()

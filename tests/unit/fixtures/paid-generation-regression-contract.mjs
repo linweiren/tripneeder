@@ -80,6 +80,13 @@ export function assertDeliveryData(actual, baseline, { ignoreText = false, addit
 
 export function assertPaidGenerationEvents(actual, legacy, response) {
   const control = events => events.filter(e => !['plan', 'done'].includes(e.event)).map(event => {
+    if (event.event === 'error' && typeof event.message === 'string') {
+      if (event.code === 'no_feasible_plan') {
+        assert.match(event.message, /目前無法安排符合條件的行程/)
+        return { event: 'error', code: 'no_feasible_plan' }
+      }
+      if (/這次 3 個方案都在最終驗證被排除/.test(event.message)) return { event: 'error', code: 'no_feasible_plan' }
+    }
     if (event.event !== 'progress') return event
     const { preview, ...rest } = event
     if (preview) {

@@ -52,6 +52,9 @@ export default defineConfig(({ mode }) => {
     process.env.MOENV_API_KEY = env.MOENV_API_KEY
   }
   if (env.SUPABASE_SERVICE_ROLE_KEY) process.env.SUPABASE_SERVICE_ROLE_KEY = env.SUPABASE_SERVICE_ROLE_KEY
+  for (const name of ['LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN', 'LINE_APP_URL']) {
+    if (env[name]) process.env[name] = env[name]
+  }
 
   return {
     plugins: [react(), localApiPlugin()],
@@ -83,6 +86,16 @@ function localApiPlugin(): Plugin {
 
       server.middlewares.use('/api/get-candidates', async (req, res) => {
         const { default: handler } = await import('./api/get-candidates')
+        await handleLocalApiRequest(req, res, handler)
+      })
+
+      server.middlewares.use('/api/user-places', async (req, res) => {
+        const { default: handler } = await import('./api/user-places')
+        await handleLocalApiRequest(req, res, handler)
+      })
+
+      server.middlewares.use('/api/bind-line', async (req, res) => {
+        const { default: handler } = await import('./api/bind-line')
         await handleLocalApiRequest(req, res, handler)
       })
 

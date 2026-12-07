@@ -25,7 +25,8 @@ import {
 } from '../services/points/pointsService'
 import { AppSelect, type AppSelectOption } from '../components/ui/AppSelect'
 import { GenerationPreviewContent } from '../components/GenerationPreviewContent'
-import { getGenerationDisplayStyles, getTripPlanDisplayLabel, getTripPlanDisplayWarning } from '../utils/tripPlanDisplay'
+import { getGenerationDisplayStyles, getTripPlanDisplayLabel } from '../utils/tripPlanDisplay'
+import { getGenerationFailureMessage } from '../services/ai/generationFailure'
 import mascotError from '../assets/mascot/mascot-error.webp'
 import mascotMapReference from '../assets/mascot/mascot-map-reference.webp'
 import homeDurationTitleArt from '../assets/mascot/home-duration-title-art.png'
@@ -144,7 +145,6 @@ export function HomePage() {
   } = useAnalysisSession()
   const { user } = useAuth()
   const dialog = useDialog()
-
   const [input, setInput] = useState<TripInput>(initialInput)
   const [duration, setDuration] = useState<number | null>(null)
   const [useCurrentLocation, setUseCurrentLocation] = useState(true)
@@ -629,7 +629,7 @@ export function HomePage() {
 
     const finalInput = { ...currentInput, location: { ...currentInput.location } }
     if (!hasTripLocation(finalInput.location)) {
-      const autoLocation = await handleLocatePreferred()
+      const autoLocation: TripLocation | null = await handleLocatePreferred()
       if (!autoLocation) {
         console.debug('[trip-location-source]', {
           at: new Date().toISOString(),
@@ -638,8 +638,9 @@ export function HomePage() {
         setFormError('無法取得目前位置，請改用手動輸入地點。')
         setShowAdvanced(true)
         return
+      } else {
+        finalInput.location = autoLocation
       }
-      finalInput.location = autoLocation
     } else if (
       typeof finalInput.location.lat === 'number' &&
       typeof finalInput.location.lng === 'number'
@@ -723,15 +724,18 @@ export function HomePage() {
           style={analysisError ? { marginTop: '2vh' } : {}}
         >
           {analysisError ? (
-            <img
-              className="empty-record-mascot error-mascot"
-              src={mascotError}
-              alt="分析失敗"
-              width="480"
-              height="720"
-              decoding="async"
-              loading="eager"
-            />
+            <>
+              <img
+                className="empty-record-mascot error-mascot"
+                src={mascotError}
+                alt="分析失敗"
+                width="480"
+                height="720"
+                decoding="async"
+                loading="eager"
+              />
+              <p className="analysis-failure-reason" role="alert">{getGenerationFailureMessage(analysisError)}</p>
+            </>
           ) : (
             <>
               <div className="analysis-progress-hero">
@@ -829,7 +833,10 @@ export function HomePage() {
           )}
 
           {analysisError ? (
-            <p className="analysis-no-charge-note">請重試原生成紀錄以確認扣點與生成狀態；已扣點行程可從最近生成恢復，不會再次扣點。</p>
+            <div className="analysis-no-charge-note">
+              <p>請重試原生成紀錄，以確認扣點與生成狀態。</p>
+              <p>已扣點行程可從「最近生成」恢復，不會再次扣點。</p>
+            </div>
           ) : null}
 
           {analysisError ? (
@@ -839,7 +846,7 @@ export function HomePage() {
                 type="button"
                 onClick={() => void retryAnalysis()}
               >
-                重新分析
+                重試原生成
               </button>
               <button
                 className="secondary-button"
@@ -852,29 +859,6 @@ export function HomePage() {
           ) : null}
         </div>
 
-        {analysisError ? (
-          <div className="debug-log-container" style={{
-            margin: '20px auto 0',
-            width: 'min(760px, 90vw)',
-            background: 'rgba(0, 0, 0, 0.05)',
-            border: '1px solid rgba(0, 0, 0, 0.1)',
-            borderRadius: '12px',
-            padding: '12px',
-            maxHeight: '25vh',
-            overflowY: 'auto'
-          }}>
-            <p style={{ margin: '0 0 8px 0', fontSize: '12px', fontWeight: 'bold', color: '#666' }}>開發者偵錯訊息：</p>
-            <pre className="debug-error-log" style={{
-              fontSize: '11px',
-              color: '#444',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-all',
-              margin: 0
-            }}>
-              {getTripPlanDisplayWarning(analysisError, [])}
-            </pre>
-          </div>
-        ) : null}
       </section>
     )
   }

@@ -69,6 +69,7 @@ if (image.length > 1024 * 1024) throw new Error('Menu image exceeds LINE’s 1 M
 const bot = await api('https://api.line.me/v2/bot/info')
 if (!bot?.displayName || !bot?.userId) throw new Error('Could not identify the LINE Official Account for this token')
 console.log(`Target Official Account: ${bot.displayName} (${bot.basicId ?? 'no basic ID'})`)
+if (bot.basicId !== '@194idhmj') throw new Error('LINE token does not belong to TripNeeder Official Account (@194idhmj)')
 
 let oldMenuId = null
 try {

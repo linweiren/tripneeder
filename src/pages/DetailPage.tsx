@@ -79,9 +79,11 @@ import { useDialog, type DialogContextValue } from '../contexts/dialog'
 import * as pointsService from '../services/points/pointsService'
 import { compareTripPlanStyles } from '../services/ai/tripPlanIdentity'
 import { getTripPlanDisplayLabel, getTripPlanDisplayTitle } from '../utils/tripPlanDisplay'
+import { selectReplacementCandidates } from '../services/ai/replacementCandidates'
 import WeatherCard from '../components/WeatherCard'
 import { ShareTripButton } from '../components/community/ShareTripButton'
 import { SharedTripDiscussion } from '../components/community/SharedTripDiscussion'
+import { SharedTripExperience } from '../components/community/SharedTripExperience'
 
 type OrderMode = 'main' | 'rain'
 type SegmentModeOverrides = Partial<Record<OrderMode, Record<string, TransportMode>>>
@@ -309,7 +311,8 @@ export function DetailPage() {
       setIsEditing(true)
       try {
         const pool = await getReplacementCandidates(lastInput)
-        setCandidates(pool.allCandidates || [])
+        setCandidates([...new Map([...(pool.firstStopCandidates ?? []), ...(pool.otherCandidates ?? []), ...(pool.allCandidates ?? [])]
+          .map(candidate => [candidate.placeId, candidate])).values()])
       } catch (error) {
         void dialog.alert({
           title: '取得候選失敗',
@@ -963,7 +966,7 @@ export function DetailPage() {
       <div className="detail-hero">
         <p className="page-kicker">{isCommunityShared ? '旅人分享' : isRainMode ? '雨天備案' : '一般行程'}</p>
         <h1 className="page-title">{getTripPlanDisplayTitle(selectedPlan.title, displayLabel)}</h1>
-        <p className="page-copy">{selectedPlan.summary}</p>
+        {!isCommunityShared ? <p className="page-copy">{selectedPlan.summary}</p> : null}
         {!isCommunityShared ? <ShareTripButton
           className="community-detail-share-button"
           plan={buildSnapshotPlan({ plan: selectedPlan, stopOrders, transportModeOverrides, segmentModeOverrides })}
@@ -971,7 +974,9 @@ export function DetailPage() {
         /> : null}
       </div>
 
-      <WeatherCard location={weatherArea} city={weatherLocation} latitude={weatherCoordinates.latitude} longitude={weatherCoordinates.longitude} />
+      {isCommunityShared && communityShareId ? <SharedTripExperience tripId={communityShareId} /> : null}
+
+      {!isCommunityShared ? <WeatherCard location={weatherArea} city={weatherLocation} latitude={weatherCoordinates.latitude} longitude={weatherCoordinates.longitude} /> : null}
 
       <dl className="detail-metrics">
         <div className="detail-metric-card">
@@ -1075,16 +1080,17 @@ export function DetailPage() {
         </p>
       ) : null}
 
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragEnd={handleDragEnd}
-      >
-        <SortableContext
-          items={visibleStops.map((stop, index) => getStopId(stop, index))}
-          strategy={verticalListSortingStrategy}
+      <CommunityItineraryCollapse enabled={isCommunityShared} stopCount={visibleStops.length}>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragEnd={handleDragEnd}
         >
-          <div className="timeline">
+          <SortableContext
+            items={visibleStops.map((stop, index) => getStopId(stop, index))}
+            strategy={verticalListSortingStrategy}
+          >
+            <div className="timeline">
             {stopRows.map(({ stop, startTime, endTime }, index) => {
           const stopKey = getStopKey(stop, index, isRainMode)
           const nextSegment = visibleTransportSegmentsWithOverrides[index]
@@ -1101,14 +1107,14 @@ export function DetailPage() {
                 </div>
 
                 <div className="stop-card">
-                  <button
+                  {!isCommunityShared ? <button
                     {...dragHandleProps}
                     className="drag-handle"
                     type="button"
                     aria-label={`拖曳排序 ${stop.name}`}
                   >
                     <GripVertical aria-hidden="true" />
-                  </button>
+                  </button> : null}
 
                   <div className="stop-time-grid">
                     <div className="stop-time">
@@ -1133,7 +1139,7 @@ export function DetailPage() {
 
                   {stop.description ? (
                     <p className="stop-description">{stop.description}</p>
-                  ) : selectedPlan.isDetailComplete ? (
+                  ) : isCommunityShared ? null : selectedPlan.isDetailComplete ? (
                     <p className="stop-description">這個景點暫時沒有補充說明。</p>
                   ) : (
                     <p className="stop-description stop-description-pending">
@@ -1235,7 +1241,9 @@ export function DetailPage() {
                       {replacingStopId === getStopId(stop, index) ? (
                         <CandidateReplacementMenu
                           candidates={candidates}
-                          stopType={stop.type}
+                          stops={visibleStops}
+                          stopIndex={index}
+                          isFirstStop={!isRainMode && index === 0}
                           usedPlaceIds={new Set(baseStops.map(s => s.placeId).filter(Boolean) as string[])}
                           onSelect={(candidate) => void handleReplaceStop(getStopId(stop, index), candidate)}
                           onClose={() => setReplacingStopId(null)}
@@ -1283,9 +1291,10 @@ export function DetailPage() {
             </div>
           )
             })}
-          </div>
-        </SortableContext>
-      </DndContext>
+            </div>
+          </SortableContext>
+        </DndContext>
+      </CommunityItineraryCollapse>
 
       {isCommunityShared && communityShareId ? (
         <>
@@ -1331,6 +1340,16 @@ export function DetailPage() {
         </div>
       )}
     </section>
+  )
+}
+
+function CommunityItineraryCollapse({ enabled, stopCount, children }: { enabled: boolean; stopCount: number; children: ReactNode }) {
+  if (!enabled) return children
+  return (
+    <details className="community-itinerary-collapse" open>
+      <summary><span>行程安排</span><small>{stopCount} 個停留點</small></summary>
+      {children}
+    </details>
   )
 }
 
@@ -1542,36 +1561,29 @@ function TransportModeMenu({
 
 function CandidateReplacementMenu({
   candidates,
-  stopType,
+  stops,
+  stopIndex,
+  isFirstStop,
   usedPlaceIds,
   onSelect,
   onClose,
 }: {
   candidates: VerifiedPlaceCandidate[]
-  stopType: StopType
+  stops: Stop[]
+  stopIndex: number
+  isFirstStop: boolean
   usedPlaceIds: Set<string>
   onSelect: (candidate: VerifiedPlaceCandidate) => void
   onClose: () => void
 }) {
   const filtered = useMemo(() => {
-    // 同類型優先，避開已使用的 placeId
-    const typedCandidates = candidates.filter((c) => {
-      if (usedPlaceIds.has(c.placeId)) return false
-      
-      const types = c.types ?? []
-      if (stopType === 'food') {
-        return types.some((t: string) => ['restaurant', 'cafe', 'bakery', 'meal_takeaway', 'food'].includes(t))
-      }
-      return !types.some((t: string) => ['restaurant', 'cafe', 'bakery', 'meal_takeaway'].includes(t))
-    })
-
-    return typedCandidates.length > 0 ? typedCandidates.slice(0, 5) : candidates.filter(c => !usedPlaceIds.has(c.placeId)).slice(0, 5)
-  }, [candidates, stopType, usedPlaceIds])
+    return selectReplacementCandidates(candidates, stops, stopIndex, usedPlaceIds, isFirstStop)
+  }, [candidates, stops, stopIndex, isFirstStop, usedPlaceIds])
 
   return (
     <div className="candidate-menu" role="dialog" aria-label="選擇替換景點">
       <div className="candidate-menu-header">
-        <p>選擇替換地點</p>
+        <p>選擇替換地點・含同區我的地點</p>
         <button type="button" onClick={onClose}>×</button>
       </div>
       <div className="candidate-list">
@@ -1586,6 +1598,7 @@ function CandidateReplacementMenu({
               onClick={() => onSelect(candidate)}
             >
               <strong>{candidate.name}</strong>
+              {candidate.isPersonalPlace ? <small className="candidate-personal-badge">我的地點・同區</small> : null}
               <span>{candidate.address}</span>
               {candidate.rating ? <small>⭐ {candidate.rating}</small> : null}
             </button>

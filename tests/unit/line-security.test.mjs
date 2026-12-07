@@ -59,6 +59,91 @@ test('raw stream is verified without touching the parsed body getter',async t=>{
   Object.defineProperty(req,'body',{get(){assert.fail('Parsed body must not be accessed')}})
   const res=sink();await webhook(req,res);assert.equal(res.code,200)
 })
+for (const text of ['查詢點數', '點數管理']) test(`LINE ${text} works at low balance without charging`,async t=>{
+  config(t)
+  const replies=[]
+  authRpc(t,u=>{
+    assert.ok(u.pathname.endsWith('/get_line_user_profile'))
+    return Response.json({id:owner,points_balance:3})
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text}}])
+  assert.equal(res.code,200)
+  assert.equal(replies.length,1)
+  assert.match(replies[0].messages[0].altText, /3 點/)
+  assert.match(JSON.stringify(replies[0]), /https:\/\/demo\.example\/points/)
+})
+for (const [text, kind] of [['最近行程','recent'], ['我的收藏','favorite']]) test(`LINE ${text} returns owner's records at low balance`, async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, u => {
+    if (u.pathname.endsWith('/get_line_user_profile')) return Response.json({ id: owner, points_balance: 0 })
+    assert.equal(u.pathname, '/rest/v1/trip_records')
+    assert.equal(u.searchParams.get('user_id'), `eq.${owner}`)
+    assert.equal(u.searchParams.get('kind'), `eq.${kind}`)
+    assert.equal(u.searchParams.get('limit'), '5')
+    return Response.json([{ id: randomUUID(), plan: { title: '自己的旅程', stops: [{ name: '自己的景點' }] }, created_at: '2026-12-06T00:00:00Z' }])
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text}}])
+  assert.equal(res.code,200)
+  assert.match(JSON.stringify(replies[0]), /自己的旅程/)
+  assert.equal(replies[0].messages[0].contents.type, 'carousel')
+})
+for (const text of ['功能選單', '我的地點', '天氣資訊', '天氣 雲林縣東勢鄉', '個人偏好', '修改偏好 預算', '偏好 預算 小資']) test(`unsupported LINE command has no side effects: ${text}`, async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, u => { assert.ok(u.pathname.endsWith('/get_line_user_profile')); return Response.json({id:owner,points_balance:0}) })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'text',id:'msg',text}}])
+  assert.equal(res.code,200)
+  assert.equal(replies.length,1)
+  assert.match(replies[0].messages[0].altText,/點數不足提醒/)
+})
+test('stale or forged LINE saved-place buttons cannot write', async t => {
+  config(t)
+  const replies=[]
+  authRpc(t, () => assert.fail('Unsupported postback must not access user data'))
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('postback'),postback:{data:`action=save_personal_place&place=ChIJtest123&at=${Date.now()}&sig=bad`}}])
+  assert.equal(res.code,200)
+  assert.deepEqual(replies,[])
+})
+test('LINE session choices carry into the cost confirmation without a preference write',async t=>{
+  config(t)
+  const source={type:'user',userId:otherLine},replies=[]
+  authRpc(t,u=>{
+    assert.ok(u.pathname.endsWith('/get_line_user_profile'))
+    return Response.json({id:owner,points_balance:50})
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  for(const text of ['6小時','機車']){
+    assert.equal((await deliver([{...event('message'),source,message:{type:'text',id:'choice',text}}])).code,200)
+  }
+  const res=await deliver([{...event('message'),source,message:{type:'location',id:'location',latitude:22.6,longitude:120.3}}])
+  assert.equal(res.code,200)
+  const message=replies[2].messages[0]
+  assert.match(message.text,/6 小時/)
+  assert.match(message.text,/機車/)
+  const items=message.quickReply.items
+  const confirm=items.find(item=>item.action.displayText==='確認扣 20 點開始規劃')
+  const params=new URLSearchParams(confirm.action.data)
+  assert.equal(params.get('dur'),'360')
+  assert.equal(params.get('mode'),'scooter')
+})
+test('LINE defaults to three hours by car without session choices',async t=>{
+  config(t)
+  const replies=[]
+  authRpc(t,u=>{
+    assert.ok(u.pathname.endsWith('/get_line_user_profile'))
+    return Response.json({id:owner,points_balance:50})
+  })
+  t.mock.method(messagingApi.MessagingApiClient.prototype,'replyMessage',async v=>{replies.push(v)})
+  const res=await deliver([{...event('message'),message:{type:'location',id:'location',latitude:22.6,longitude:120.3}}])
+  assert.equal(res.code,200)
+  assert.match(replies[0].messages[0].text, /3 小時/)
+  assert.match(replies[0].messages[0].text, /汽車/)
+})
 for(const key of ['LINE_CHANNEL_SECRET','LINE_CHANNEL_ACCESS_TOKEN','LINE_APP_URL','SUPABASE_SERVICE_ROLE_KEY']) test(`missing ${key} fails closed`,async t=>{
   config(t);setEnv(t,key,'')
   t.mock.method(globalThis,'fetch',()=>assert.fail('No side effects'))

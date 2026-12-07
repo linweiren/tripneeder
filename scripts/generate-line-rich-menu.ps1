@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Drawing
+﻿Add-Type -AssemblyName System.Drawing
 
 $outputPath = Join-Path $PSScriptRoot '..\public\line-rich-menu.png'
 $outputPath = [System.IO.Path]::GetFullPath($outputPath)

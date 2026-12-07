@@ -1,4 +1,6 @@
-import { getNearbyPlaceCandidates } from './_lib/google-places.js'
+import { getNearbyPlaceCandidates, resolveLocation } from './_lib/google-places-replacement.js'
+import { createClient } from '@supabase/supabase-js'
+import { loadUserSavedPlaceIds, MAX_PERSONAL_PLACES_FOR_REPLACEMENT, type SavedPlaceRowsClient } from './_lib/personal-place-ids.js'
 import { handleApiOptions, requireAuthenticatedUser } from './_lib/authenticated-user.js'
 import { consumeApiRateLimit, getRequestClientKey, isFiniteCoordinate, isJsonWithinLimit, isRecord } from './_lib/request-guards.js'
 import type { GenerateTripPlansRequest } from '../src/services/ai/types.js'
@@ -31,10 +33,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!authenticated) return
   const requestBody = req.body
   if (!isRecord(requestBody) || !isRecord(requestBody.input) || !isRecord(requestBody.input.location) ||
-    !isJsonWithinLimit(requestBody, 32_000) ||
-    !isFiniteCoordinate(requestBody.input.location.lat, -90, 90) ||
-    !isFiniteCoordinate(requestBody.input.location.lng, -180, 180)) {
+    !isJsonWithinLimit(requestBody, 32_000)) {
     res.status(400).json({ error: 'Invalid or oversized candidate request' })
+    return
+  }
+  const location = requestBody.input.location
+  const hasCoordinates = isFiniteCoordinate(location.lat, -90, 90) && isFiniteCoordinate(location.lng, -180, 180)
+  const hasName = typeof location.name === 'string' && location.name.trim().length > 0 && location.name.length <= 200
+  if (!hasCoordinates && !hasName) {
+    res.status(400).json({ error: '無法確認起點位置。' })
     return
   }
 
@@ -52,7 +59,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const candidates = await getNearbyPlaceCandidates(requestBody as unknown as GenerateTripPlansRequest)
+    const resolved = hasCoordinates ? null : await resolveLocation(location.name as string)
+    if (!hasCoordinates && !resolved) {
+      res.status(422).json({ error: '無法解析起點位置。' })
+      return
+    }
+    const request = {
+      ...requestBody,
+      input: { ...requestBody.input, location: resolved
+        ? { ...location, name: resolved.formattedName, lat: resolved.lat, lng: resolved.lng }
+        : location },
+    } as unknown as GenerateTripPlansRequest
+    const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
+    const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
+    let personalPlaceIds: string[] = []
+    if (supabaseUrl && supabaseKey) {
+      const client = createClient(supabaseUrl, supabaseKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+        global: { headers: { Authorization: `Bearer ${authenticated.accessToken}` } },
+      })
+      try {
+        personalPlaceIds = await loadUserSavedPlaceIds(client as unknown as SavedPlaceRowsClient, authenticated.userId)
+      } catch (error) {
+        console.warn('Personal places are unavailable for replacement.', error)
+      }
+    }
+    const candidates = await getNearbyPlaceCandidates(request, undefined, {
+      personalPlaceIds,
+      personalPlaceDetailsLimit: MAX_PERSONAL_PLACES_FOR_REPLACEMENT,
+      startPlaceQuery: typeof requestBody.input.location.name === 'string' ? requestBody.input.location.name : undefined,
+    })
     res.status(200).json(candidates)
   } catch (error) {
     console.error('Failed to get candidates:', error)
