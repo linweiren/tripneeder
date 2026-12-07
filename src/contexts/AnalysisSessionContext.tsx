@@ -372,6 +372,9 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
     if (!input) throw new Error('Missing trip input')
 
     const { accessToken } = await getSessionAuth()
+    if (!accessToken) {
+      throw new Error('請先在目前的 LINE 瀏覽器登入 TripNeeder，才能載入我的地點候選。')
+    }
     const response = await fetch('/api/get-candidates', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
@@ -379,7 +382,11 @@ export function AnalysisSessionProvider({ children }: { children: ReactNode }) {
     })
 
     if (!response.ok) {
-      throw new Error('無法取得候選地點，請稍後再試。')
+      if (response.status === 401) {
+        throw new Error('LINE 瀏覽器的 TripNeeder 登入已失效，請重新登入後再載入替換地點。')
+      }
+      const result = await response.json().catch(() => null) as { error?: string } | null
+      throw new Error(result?.error || '無法取得候選地點，請稍後再試。')
     }
 
     return response.json()
