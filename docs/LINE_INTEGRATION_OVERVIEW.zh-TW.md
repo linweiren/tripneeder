@@ -13,8 +13,8 @@
 | 使用者看到的畫面 | 現有位置 | 作用 |
 | --- | --- | --- |
 | LINE 聊天室 | LINE 官方帳號對話（不是網站聊天室） | 歡迎訊息、圖文行程卡、快捷回覆、位置分享、費用確認、雨備 |
-| LINE 帳號連接 | 網站 `/line-connect`，由首頁 LINE 連接卡引導 | 使用既有 Google 帳號登入，明確確認後轉到 LINE 官方帳號連接確認 |
-| 連接狀態／解除 | 首頁中的 `LineAccountPanel` | 查看是否已連接；使用者可解除 |
+| LINE 帳號連接 | 網站 `/line-connect`，由 LINE 聊天中的短效連結進入 | 使用既有 Google 帳號登入，明確確認後轉到 LINE 官方帳號連接確認 |
+| 連接狀態／解除 | 登入後的網站頁首 `LineConnectionStatus` | 查看是否已連接；使用者可解除 |
 | LINE 已完成行程恢復 | 網站 `/line-trip/:generationId` | 登入原綁定帳號後，從已保存快照恢復已付款行程；另可前往最近行程 |
 
 主要實作檔案：
@@ -23,7 +23,7 @@
 - `api/bind-line.ts`、`api/_lib/line-security.ts`：登入後連接／解除、LINE account link 及簽章、短效 nonce、身分和限流保護。
 - `api/_lib/line-flex.ts`：歡迎、登入、點數不足、確認費用、行程方案及雨備圖文卡。
 - `api/generate-trip.ts`：共用既有行程生成與點數流程。
-- `src/pages/LineConnectPage.tsx`、`src/components/LineAccountPanel.tsx`、`src/pages/LineTripPage.tsx`：網站上的連接與恢復頁。
+- `src/pages/LineConnectPage.tsx`、`src/components/LineConnectionStatus.tsx`、`src/pages/LineTripPage.tsx`：網站上的連接、狀態與恢復頁。
 - `src/router.tsx`：註冊 `/line-connect`、`/line-trip/:generationId` 路由。
 
 ## LINE 使用流程
@@ -66,7 +66,7 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 | `LINE_APP_URL` | LINE 連接與行程卡的網站根網址 | 必須是實際部署的 HTTPS origin，不含路徑、query 或 hash |
 | `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY` | server 端 LINE 身分、點數、快照等受控資料操作 | service role key 僅放 server environment，不可放前端或提交到 Git |
 
-短期對話選擇另需套用 `supabase/migrations/022_line_chat_preferences.sql`。此表只保存帳號識別、時長、交通方式與有效期限，不保存訊息內容或位置座標；過期資料不再使用，實體資料仍需定期清理。資料庫不支援時維持原有單一執行個體的暫存退路，確認卡仍顯示實際選項。實際部署前須確認 migration 狀態，勿假設已套用。
+時長與交通方式暫存在處理對話的執行個體。使用者分享位置後，可直接在費用確認卡上調整這兩項設定。
 
 另外沿用既有 Supabase Auth 與行程生成服務設定。此程式盤點只能確認變數名稱與程式讀取位置，不能證明 Vercel Production／Preview 已填入正確值，也不能讀取或驗證秘密內容。
 
@@ -77,10 +77,10 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 | 項目 | 程式現況 | 判斷／需注意 |
 | --- | --- | --- |
 | 帳號連接與解除 | 已有網站連接頁、狀態顯示、解除 API；使用 LINE 官方 account link | 程式流程完整；外部 channel 與正式環境需真人驗收 |
-| 聊天規劃 | 文字快捷回覆、位置分享、費用確認、取消；時長與交通暫存 15 分鐘 | 資料庫 migration 套用後可跨執行個體讀取；資料庫未更新時仍使用記憶體退路。確認卡可再調整，不依賴暫存作為扣點憑證 |
+| 聊天規劃 | 文字快捷回覆、位置分享、費用確認及取消 | 確認卡可調整時長與交通。執行個體沒有暫存的選擇時，預設為 3 小時、汽車 |
 | 行程結果 | Flex 圖文卡、三套方案、雨天備案、網站恢復快照 | LINE 卡目前只顯示「天氣請至網站查看即時預報」提示，並未附上實際區域天氣／降雨數值 |
 | 點數 | 可輸入「查詢點數」；生成成功後扣 20 點 | 不足時導向網站點數中心；LINE 尚未提供交易明細或點數購買流程 |
-| 收藏／我的地點／分享社群 | 最近行程、收藏及地點清單可在聊天室查看；輸入「搜尋地點 關鍵字」可選擇加入 | 地點先存入未分類；旅人分享仍前往網站；僅讀取已綁定會員的雲端資料 |
+| 收藏／我的地點／分享社群 | 最近行程與收藏可在聊天室查看 | 行程查詢以已綁定會員為範圍。我的地點與旅人分享在網站使用 |
 | 天氣與個人偏好 | 已移除 LINE 查詢與設定入口 | 網站上的天氣儀表板和個人偏好維持原有功能 |
 | 快捷選單／LIFF | 提供六格 Rich Menu 與快捷回覆 | 新版需先部署 webhook 再更新測試帳號選單；LIFF 尚未整合：[Rich Menu](https://developers.line.biz/en/docs/messaging-api/using-rich-menus/)、[LIFF](https://developers.line.biz/en/docs/liff/overview/) |
 | Webhook 重送 | 程式使用 `webhookEventId` 產生穩定生成識別，生成付款流程設計冪等 | LINE 可重送 webhook，且可能改變事件順序；部署 Console 的 redelivery 設定及端到端驗收仍要確認：[Webhook 接收與重送](https://developers.line.biz/en/docs/messaging-api/receiving-messages/) |
@@ -93,8 +93,8 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 
 ### 優先做：LINE 快速入口與狀態查詢
 
-- 新版 Rich Menu 提供排行程、點數、最近行程、收藏、我的地點及旅人分享。
-- 最近行程、收藏與我的地點直接在 LINE 顯示；旅人分享開啟網站。
+- Rich Menu 提供排行程、點數、最近行程、收藏、旅遊偏好及旅人分享。
+- 最近行程與收藏直接在 LINE 顯示。旅遊偏好與旅人分享開啟網站。
 - 連接後顯示簡單帳號狀態；未連接時只引導綁定，不洩漏會員資料。
 
 ### 第二階段：讓 LINE 行程卡更有用
@@ -119,15 +119,8 @@ LINE 官方帳號連接採 Messaging API 的一次性 link token 與 account lin
 
 ## 圖文選單設定
 
-先確認已套用 `023_line_account_binding.sql`、`024_line_save_personal_place.sql`，其中 024 僅供已驗證綁定的 LINE 使用者新增自己的地點；新增資料仍遵守原本 500 筆上限。未套用 024 時無法在 LINE 加入新地點。
+`public/line-rich-menu.png` 為 2500 × 1686 圖片，可用 `scripts/generate-line-rich-menu.ps1` 重新產生。頂部連往網站首頁，下方有六個功能。圖文選單使用既有 LINE 功能和網站路由，與網站「我的地點」所需的 Migration 020、021 無相依關係。
 
-`docs/line-rich-menu.png` 為 2500 × 1686 圖片，頂部吉祥物及標題區連往網站首頁，下方保留六個功能；`scripts/line-rich-menu.mjs` 透過 LINE Messaging API 設定。先部署支援新版按鈕的 webhook，確認 `.env.local` 中的 `LINE_CHANNEL_ACCESS_TOKEN` 是目標帳號的 token，再於專案目錄執行（請自行替換帳號 ID 和網站網址）：
-
-```powershell
-node scripts/line-rich-menu.mjs inspect '@官方帳號ID' https://網站網域
-node scripts/line-rich-menu.mjs apply '@官方帳號ID' https://網站網域
-```
-
-若已存在預設選單，先用 `inspect` 查詢目前 ID，再把該 ID 放在 `apply` 最後作為取代參數。工具會核對帳號與舊選單 ID，舊選單不會被刪除；圖片上傳失敗也不會啟用未完成的選單。官方帳號管理後台或個別使用者的選單可能有不同優先順序，需在手機 LINE 實測。`scripts/create-line-rich-menu-image.ps1` 可在 Windows PowerShell 7 重新產生圖片。
+`scripts/publish-line-rich-menu.mjs` 從 `.env.local` 讀取 LINE 設定、核對官方帳號，並透過 LINE Messaging API 設定帳號的預設圖文選單。執行它會變更官方帳號的現行選單。
 
 這份文件主要依工作區 source 與既有安全交接文件整理；部署狀態仍應實際確認。

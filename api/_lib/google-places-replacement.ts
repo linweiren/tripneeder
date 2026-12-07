@@ -1528,7 +1528,7 @@ export function buildCandidateSearchQueryPlan(
   const shouldReserveOvernightQueries = isCrossDayTripEndingNearDawn(input)
   let lateNightQuery = ''
   let earlyMorningQuery = ''
-  
+
   // 若有座標，我們可以使用更廣泛的類別搜尋，而不必在地名後面附加關鍵字
   // 這能避免當起點是特定景點（如「境園農場」）時，搜尋結果被侷限在該景點內
   const queries = [

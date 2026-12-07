@@ -82,19 +82,11 @@ const legacyPlans=()=>[
 // Both adapters execute entire migration files, never extracted or patched SQL.
 export async function runWeatherUpgradeCases(run, fresh) {
   await runRpcAclCases(run,fresh,{allMigrations,migrations,bootstrap,apply,auth,plan})
-  await run('complete integrated checkout 001-019 plus all dev timestamp migrations',async()=>{
+  await run('complete integrated checkout 001-021 plus all timestamp migrations',async()=>{
     const db=await fresh()
     try {
       await setup(db,0)
-      for(const f of allMigrations) {
-        if (f.name.startsWith('023_')) {
-          // Broad default table grants intentionally violate migration 023's guard.
-          // Verify that it rejects them before preparing a safe LINE binding setup.
-          await assert.rejects(apply(db, f.sql), /Unsafe LINE ID write permissions/)
-          await db.query('revoke insert, update on public.profiles from anon, authenticated')
-        }
-        await apply(db,f.sql)
-      }
+      for(const f of allMigrations) await apply(db,f.sql)
       await users(db,2)
       assert.ok((await db.query("select to_regclass('public.trip_generations') as name")).rows[0].name)
       await auth(db,uid(1),"select consume_points_for_analysis(20,'integrated')")
