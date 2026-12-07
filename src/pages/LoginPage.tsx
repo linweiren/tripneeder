@@ -1,6 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/auth'
 import { useDialog } from '../contexts/dialog'
+import { getRemainingTripGenerations, INITIAL_POINTS } from '../services/points/pointsPolicy'
 import loginBgCorner from '../assets/mascot/login-bg-corner.webp'
 import loginBgLeaves from '../assets/mascot/login-bg-leaves.png'
 import loginEmblem from '../assets/mascot/login-emblem.webp'
@@ -61,9 +62,9 @@ export function LoginPage() {
           </div>
 
           <p>
-            登入後即可使用 AI 產生行程，
+            登入後即可使用 AI 產生行程，並查看收藏、最近生成與點數。
             <br />
-            並查看收藏、最近生成與點數。
+            新帳號獲贈 {INITIAL_POINTS} 點，可生成 {getRemainingTripGenerations(INITIAL_POINTS)} 次行程。
           </p>
 
           {!isSupabaseReady ? (

@@ -89,8 +89,9 @@ export async function runWeatherUpgradeCases(run, fresh) {
       for(const f of allMigrations) await apply(db,f.sql)
       await users(db,2)
       assert.ok((await db.query("select to_regclass('public.trip_generations') as name")).rows[0].name)
+      assert.equal((await db.query('select points_balance from profiles where id=$1',[uid(1)])).rows[0].points_balance,40)
       await auth(db,uid(1),"select consume_points_for_analysis(20,'integrated')")
-      assert.equal((await db.query('select points_balance from profiles where id=$1',[uid(1)])).rows[0].points_balance,80)
+      assert.equal((await db.query('select points_balance from profiles where id=$1',[uid(1)])).rows[0].points_balance,20)
       await assert.rejects(auth(db,uid(1),'update profiles set points_balance=9999 where id=$1',[uid(1)]),e=>e.code==='42501')
     } finally {await db.end()}
   })
