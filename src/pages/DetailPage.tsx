@@ -314,6 +314,7 @@ export function DetailPage() {
         setCandidates([...new Map([...(pool.firstStopCandidates ?? []), ...(pool.otherCandidates ?? []), ...(pool.allCandidates ?? [])]
           .map(candidate => [candidate.placeId, candidate])).values()])
       } catch (error) {
+        setReplacingStopId(null)
         void dialog.alert({
           title: '取得候選失敗',
           message: error instanceof Error ? error.message : '無法取得替換景點。',
@@ -1583,7 +1584,7 @@ function CandidateReplacementMenu({
   return (
     <div className="candidate-menu" role="dialog" aria-label="選擇替換景點">
       <div className="candidate-menu-header">
-        <p>選擇替換地點・含同區我的地點</p>
+        <p>選擇替換地點・含附近我的地點</p>
         <button type="button" onClick={onClose}>×</button>
       </div>
       <div className="candidate-list">
@@ -1598,7 +1599,7 @@ function CandidateReplacementMenu({
               onClick={() => onSelect(candidate)}
             >
               <strong>{candidate.name}</strong>
-              {candidate.isPersonalPlace ? <small className="candidate-personal-badge">我的地點・同區</small> : null}
+              {candidate.isPersonalPlace ? <small className="candidate-personal-badge">{candidate.isSameDistrictPersonalPlace ? '我的地點・同區' : '我的地點・附近'}</small> : null}
               <span>{candidate.address}</span>
               {candidate.rating ? <small>⭐ {candidate.rating}</small> : null}
             </button>

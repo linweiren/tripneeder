@@ -1,7 +1,7 @@
 import type { Stop, VerifiedPlaceCandidate } from '../../types/trip'
 
 const MAX_REPLACEMENT_DISTANCE_KM = 5
-const MAX_SAME_DISTRICT_PERSONAL_REPLACEMENT_DISTANCE_KM = 10
+const MAX_NEARBY_PERSONAL_REPLACEMENT_DISTANCE_KM = 10
 const MAX_NEIGHBOR_DISTANCE_KM = 10
 const MAX_REPLACEMENT_CANDIDATES = 10
 const MAX_PERSONAL_REPLACEMENT_CANDIDATES = 6
@@ -22,11 +22,11 @@ export function selectReplacementCandidates(candidates: VerifiedPlaceCandidate[]
   if (!original) return []
   const neighbors = [stops[index - 1], stops[index + 1]].filter((stop): stop is Stop => Boolean(stop))
   const eligible = candidates.filter(candidate => {
-    if (!candidate.placeId || usedPlaceIds.has(candidate.placeId) || (candidate.isPersonalPlace && !candidate.isSameDistrictPersonalPlace)) return false
+    if (!candidate.placeId || usedPlaceIds.has(candidate.placeId)) return false
     if (firstStop && !(typeof candidate.distanceKm === 'number' && Number.isFinite(candidate.distanceKm) && candidate.distanceKm <= 2)) return false
     const originDistance = distanceKm(original, candidate)
     const maxDistance = candidate.isPersonalPlace
-      ? MAX_SAME_DISTRICT_PERSONAL_REPLACEMENT_DISTANCE_KM
+      ? MAX_NEARBY_PERSONAL_REPLACEMENT_DISTANCE_KM
       : MAX_REPLACEMENT_DISTANCE_KM
     if (originDistance === null || originDistance > maxDistance) return false
     return neighbors.every(neighbor => {

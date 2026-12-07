@@ -45,7 +45,7 @@ $items = @(
   @{ title='查詢點數'; subtitle='查看目前點數'; number='02' },
   @{ title='最近行程'; subtitle='瀏覽最近的旅程'; number='03' },
   @{ title='我的收藏'; subtitle='找回喜愛的行程'; number='04' },
-  @{ title='旅遊偏好'; subtitle='調整旅程設定'; number='05' },
+  @{ title='我的地點'; subtitle='管理想去的地方'; number='05' },
   @{ title='旅人分享'; subtitle='探索旅人故事'; number='06' }
 )
 $columnWidth = 813
