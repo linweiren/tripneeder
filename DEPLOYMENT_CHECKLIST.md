@@ -34,7 +34,7 @@
 ### 新帳號初始 40 點
 
 1. 核對目標環境的 migration 紀錄與 `initialize_user_profile()` 定義，確認已有每帳號交易鎖定。確認 `auth.users` 和 `profiles` 沒有另外發放點數的 trigger 或 Auth Hook。保存 `pg_get_functiondef('public.initialize_user_profile()'::regprocedure)` 的輸出作為回滾定義。
-2. 先在測試環境驗證 `20261207024558_initial_points_40.sql`。初始點數由 RPC 發放並寫入交易紀錄，`profiles.points_balance` 的欄位預設值 0 用於尚未領點的資料列。已建立但尚未領點的帳號在首次完成初始化時也適用 40 點。
+2. 先在測試環境驗證 `20261207030901_initial_points_40.sql`。初始點數由 RPC 發放並寫入交易紀錄，`profiles.points_balance` 的欄位預設值 0 用於尚未領點的資料列。已建立但尚未領點的帳號在首次完成初始化時也適用 40 點。
 3. 正式發布獲確認後，先只套用此 migration，再發布相同版本的前端與 API。正式 migration 紀錄中，舊版 `020` 和 `021` 分別以 `20261207011733` 和 `20261207011757` 登記。若此差異阻擋 `db push --dry-run`，改以單檔套用並驗證函式，成功後登記本次版本。確認新帳號餘額為 40 點、LINE 與網頁共用餘額，重新登入或重新綁定後僅有一筆初始點數紀錄。
 4. 回滾時以新的 forward migration 恢復步驟 1 保存的函式定義，並回復前一版前端與 API。若先前定義與 `20261027111646_initial_points_concurrency.sql` 相同，可用其中的函式定義。回滾只影響之後的首次領點，已取得 40 點的帳號餘額與交易紀錄按原值保留。
 

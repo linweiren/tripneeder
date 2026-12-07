@@ -7,7 +7,7 @@ import { getRemainingTripGenerations, INITIAL_POINTS, TRIP_GENERATION_COST } fro
 
 const migration = name => readFileSync(new URL(`../../supabase/migrations/${name}.sql`, import.meta.url), 'utf8')
 const previousGrant = '20261027111646_initial_points_concurrency'
-const newGrant = '20261207024558_initial_points_40'
+const newGrant = '20261207030901_initial_points_40'
 const userId = suffix => `00000000-0000-4000-8000-00000000000${suffix}`
 const lineId = 'U' + 'a'.repeat(32)
 
