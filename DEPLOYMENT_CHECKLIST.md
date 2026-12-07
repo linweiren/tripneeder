@@ -9,8 +9,8 @@
 - 執行 `npm run test:unit`；此命令包含分享資料安全、行程多樣性、天氣解析與隔離 PostgreSQL migration 測試。
 - 開啟 `http://localhost:5173/login`，確認登入頁可載入。
 - 未登入呼叫 `/api/generate-trip` 應回 401。
-- 登入後送出 AI 分析，成功時扣 20 點。
-- AI 分析失敗時需顯示 `分析失敗不扣除點數`，且不扣點。
+- 登入後以模擬供應商送出 AI 分析，驗證成功時扣 20 點。
+- 模擬 AI 分析失敗，確認顯示 `分析失敗不扣除點數`，且不扣點。
 - `/points` 可顯示帳號、餘額與交易紀錄。
 - `npm run points:manager` 可啟動本機點數管理器。
 
@@ -30,6 +30,13 @@
 - 本次使用者確認 011～018 尚未部署。若目標停在 010，應依序套用修正版 011～019；另保留 dev 的三個 20261027 時間戳 Migration。若 dev 時間戳版本已部署，先核對待套用順序與歷史，不能重跑已部署版本。
 - 修正版不刪除或清洗寫回舊分享／互動／交通原文。原始資料由受限資料表保留，公開 feed 使用安全投影並隱藏異常資料。資料清理或復原須另行決定；已部署舊版請依 [安全升級路徑](docs/weather-integration-upgrade.md) 評估 019 向前修補。
 - migration 執行失敗時先保留錯誤訊息並調查 schema 與 migration 紀錄；不要只修改 migration history 來標記成功。
+
+### 新帳號初始 40 點
+
+1. 核對目標環境的 migration 紀錄與 `initialize_user_profile()` 定義，確認已有每帳號交易鎖定。確認 `auth.users` 和 `profiles` 沒有另外發放點數的 trigger 或 Auth Hook。保存 `pg_get_functiondef('public.initialize_user_profile()'::regprocedure)` 的輸出作為回滾定義。
+2. 先在測試環境驗證 `20261207024558_initial_points_40.sql`。初始點數由 RPC 發放並寫入交易紀錄，`profiles.points_balance` 的欄位預設值 0 用於尚未領點的資料列。已建立但尚未領點的帳號在首次完成初始化時也適用 40 點。
+3. 正式發布獲確認後，先只套用此 migration，再發布相同版本的前端與 API。正式 migration 紀錄中，舊版 `020` 和 `021` 分別以 `20261207011733` 和 `20261207011757` 登記。若此差異阻擋 `db push --dry-run`，改以單檔套用並驗證函式，成功後登記本次版本。確認新帳號餘額為 40 點、LINE 與網頁共用餘額，重新登入或重新綁定後僅有一筆初始點數紀錄。
+4. 回滾時以新的 forward migration 恢復步驟 1 保存的函式定義，並回復前一版前端與 API。若先前定義與 `20261027111646_initial_points_concurrency.sql` 相同，可用其中的函式定義。回滾只影響之後的首次領點，已取得 40 點的帳號餘額與交易紀錄按原值保留。
 
 ## Vercel Environment Variables
 
@@ -107,10 +114,9 @@ https://<supabase-project-ref>.supabase.co/auth/v1/callback
 ## 組員試用驗收路徑
 
 - 組員開啟正式網址。
-- 點 `登入`，使用 Google 登入。
+- 點 `登入`，使用尚未建立 TripNeeder 帳號的 Google 帳號登入。
 - 登入成功後回到首頁。
-- `/points` 顯示初始 100 點。
-- 首頁送出 AI 分析。
-- 成功產生三方案後，點數從 100 變成 80。
-- `/points` 出現 `分析扣點` 紀錄。
+- `/points` 顯示 40 點、可生成 2 次及一筆 `初始點數` 紀錄。
+- 在測試環境使用模擬供應商驗證兩次成功生成各扣 20 點，餘額依序顯示 20 和 0，第三次回覆點數不足。
+- 重新登入或綁定、解除後重新綁定 LINE，確認點數與 `分析扣點` 紀錄一致。
 - 收藏與最近生成只顯示該組員自己的資料。

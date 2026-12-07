@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/auth'
 import { useDialog } from '../contexts/dialog'
+import { getRemainingTripGenerations } from '../services/points/pointsPolicy'
 import {
   getTransactionTypeLabel,
   loadPointsSnapshot,
@@ -162,6 +163,9 @@ export function PointsPage() {
                   ? currentBalance.toLocaleString('zh-TW')
                   : '--'}
               </strong>
+              {typeof currentBalance === 'number' && (
+                <span>可生成 {getRemainingTripGenerations(currentBalance).toLocaleString('zh-TW')} 次</span>
+              )}
             </div>
           </div>
         </div>

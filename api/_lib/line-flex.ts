@@ -1,4 +1,5 @@
 import { bindingSignature, lineConfig } from './line-security.js'
+import { getRemainingTripGenerations } from '../../src/services/points/pointsPolicy.js'
 import type { messagingApi } from '@line/bot-sdk'
 import type { TripPlan } from '../../src/types/trip.js'
 
@@ -76,9 +77,10 @@ export function buildTripRecordCarouselMessage(
 }
 
 export function buildPointsBalanceMessage(balance: number, baseUrl: string): messagingApi.FlexMessage {
+  const remaining = `可生成 ${getRemainingTripGenerations(balance)} 次`
   return {
     type: 'flex',
-    altText: `目前點數 ${balance} 點`,
+    altText: `目前點數 ${balance} 點，${remaining}`,
     contents: {
       type: 'bubble', size: 'kilo',
       header: {
@@ -90,7 +92,7 @@ export function buildPointsBalanceMessage(balance: number, baseUrl: string): mes
         contents: [
           { type: 'text', text: '目前可用點數', color: '#718074', size: 'sm' },
           { type: 'text', text: String(balance), color: '#345541', size: 'xxl', weight: 'bold' },
-          { type: 'text', text: '點', color: '#718074', size: 'sm' },
+          { type: 'text', text: `點 · ${remaining}`, color: '#718074', size: 'sm' },
         ],
       },
       footer: {
