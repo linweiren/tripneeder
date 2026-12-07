@@ -1,11 +1,15 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createGenerationStore } from './trip-generations.js'
 
+const PRODUCTION_LINE_APP_URL = 'https://tripneeder.vercel.app'
+
 export function lineConfig() {
   const secret = process.env.LINE_CHANNEL_SECRET
   const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN
-  const baseUrl = process.env.LINE_APP_URL
-  if (!secret || !accessToken || !baseUrl || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('LINE configuration unavailable')
+  if (!secret || !accessToken || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('LINE configuration unavailable')
+  const baseUrl = process.env.NODE_ENV === 'development'
+    ? process.env.LINE_APP_URL || PRODUCTION_LINE_APP_URL
+    : PRODUCTION_LINE_APP_URL
   const url = new URL(baseUrl)
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('Invalid LINE app origin')
   return { secret, accessToken, baseUrl: url.origin }
